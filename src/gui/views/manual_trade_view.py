@@ -3,9 +3,12 @@
 lines, sizes the lot from balance + risk cap, and POSTs a manual OPEN."""
 from __future__ import annotations
 
+import json
 import sqlite3
+import urllib.request
+from dataclasses import dataclass
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QVBoxLayout, QWidget,
@@ -22,6 +25,66 @@ _LOT_STEP = 0.01
 _LOT_MIN = 0.01
 _LOT_MAX = 100.0
 _ENTRY_TOL = 0.5           # within this of live price -> market order
+_POLL_MS = 3000
+_FETCH_TIMEOUT_SEC = 3.0
+
+
+@dataclass(frozen=True)
+class MarketSnapshot:
+    """One poll's result. ``None`` means that request failed."""
+    timeframe: str
+    bars: list | None
+    mid: float | None
+
+
+def fetch_market(api_base: str, timeframe: str,
+                 timeout: float = _FETCH_TIMEOUT_SEC) -> MarketSnapshot:
+    """Fetch candles + live price from the API. Blocking, never raises.
+
+    Runs on a worker thread: with the API unreachable each request can
+    take seconds to fail, which froze the whole window when this ran on
+    the UI thread.
+    """
+    base = api_base.rstrip("/")
+    bars: list | None = None
+    mid: float | None = None
+    try:
+        with urllib.request.urlopen(
+            f"{base}/market/candles?symbol=XAUUSD&timeframe={timeframe}",
+            timeout=timeout,
+        ) as r:
+            bars = list(json.loads(r.read().decode("utf-8")).get("bars", []))
+    except Exception:  # noqa: BLE001 - API down / bad payload: show nothing new
+        bars = None
+    try:
+        with urllib.request.urlopen(
+            f"{base}/market/price?symbol=XAUUSD", timeout=timeout,
+        ) as r:
+            p = json.loads(r.read().decode("utf-8"))
+        bid, ask = p.get("bid"), p.get("ask")
+        if bid is not None and ask is not None:
+            mid = (float(bid) + float(ask)) / 2.0
+    except Exception:  # noqa: BLE001
+        mid = None
+    return MarketSnapshot(timeframe=timeframe, bars=bars, mid=mid)
+
+
+# Fetch threads are not parented to the view: a QThread destroyed while
+# running aborts the process, and the view can be torn down mid-fetch.
+# Each one is held here until it finishes.
+_live_fetchers: set[QThread] = set()
+
+
+class _MarketFetcher(QThread):
+    done = Signal(object)  # MarketSnapshot
+
+    def __init__(self, api_base: str, timeframe: str) -> None:
+        super().__init__()
+        self._api_base = api_base
+        self._timeframe = timeframe
+
+    def run(self) -> None:
+        self.done.emit(fetch_market(self._api_base, self._timeframe))
 
 
 class ManualTradeView(QWidget):
@@ -32,12 +95,14 @@ class ManualTradeView(QWidget):
         self._last_sizing: SizingResult | None = None
         self._live_price: float | None = None
         self._timeframe = "M15"
+        self._fetcher: _MarketFetcher | None = None
+        self._refresh_again = False
         self._build_ui()
+        # Polls only while the page is on screen (showEvent / hideEvent);
+        # a hidden page must cost nothing.
         self._poll = QTimer(self)
-        self._poll.setInterval(3000)
+        self._poll.setInterval(_POLL_MS)
         self._poll.timeout.connect(self._refresh_market)
-        self._poll.start()
-        self._refresh_market()
 
     # ---- UI ----------------------------------------------------------
     def _build_ui(self) -> None:
@@ -110,29 +175,56 @@ class ManualTradeView(QWidget):
             return 0.0
 
     def _refresh_market(self) -> None:
-        import json
-        import urllib.request
-        base = self._stack.api_url.rstrip("/")
-        try:
-            with urllib.request.urlopen(
-                f"{base}/market/candles?symbol=XAUUSD&timeframe={self._timeframe}", timeout=3
-            ) as r:
-                data = json.loads(r.read().decode("utf-8"))
-            self._chart.set_candles(data.get("bars", []))
-        except Exception:
-            pass
-        try:
-            with urllib.request.urlopen(
-                f"{base}/market/price?symbol=XAUUSD", timeout=3
-            ) as r:
-                p = json.loads(r.read().decode("utf-8"))
-            bid = p.get("bid")
-            ask = p.get("ask")
-            if bid is not None and ask is not None:
-                self._live_price = (float(bid) + float(ask)) / 2.0
-                self._chart.set_live_price(self._live_price)
-        except Exception:
-            pass
+        """Start a background fetch. Never blocks the UI thread.
+
+        One fetch at a time: a request made while one is in flight (a
+        timer tick, a timeframe change) is remembered and run as soon as
+        the current one finishes, so a slow API can't pile up threads.
+        """
+        if self._fetcher is not None:
+            self._refresh_again = True
+            return
+        fetcher = _MarketFetcher(self._stack.api_url, self._timeframe)
+        # Bound methods of this widget, so both are queued onto the UI
+        # thread (the signals fire on the worker thread).
+        fetcher.done.connect(self._on_market)
+        fetcher.finished.connect(self._on_fetch_finished)
+        _live_fetchers.add(fetcher)
+        # Lets MainWindow's shutdown wait for an in-flight fetch.
+        from src.gui.services.thread_registry import register
+        register(fetcher)
+        self._fetcher = fetcher
+        fetcher.start()
+
+    def _on_market(self, snap: MarketSnapshot) -> None:
+        # Candles fetched for a timeframe the operator has since left
+        # would draw the wrong chart; the price is timeframe-independent.
+        if snap.bars is not None and snap.timeframe == self._timeframe:
+            self._chart.set_candles(snap.bars)
+        if snap.mid is not None:
+            self._live_price = snap.mid
+            self._chart.set_live_price(snap.mid)
+
+    def _on_fetch_finished(self) -> None:
+        fetcher = self._fetcher
+        if fetcher is not None:
+            _live_fetchers.discard(fetcher)
+            fetcher.deleteLater()
+            self._fetcher = None
+        if self._refresh_again:
+            self._refresh_again = False
+            if self.isVisible():
+                self._refresh_market()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._refresh_market()
+        self._poll.start()
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._poll.stop()
+        self._refresh_again = False
+        super().hideEvent(event)
 
     # ---- events ------------------------------------------------------
     def _on_tf_changed(self, tf: str) -> None:
