@@ -1574,7 +1574,7 @@ def run() -> None:
     # the channel that routes to this destination. Single-stack today =
     # exactly one route per destination, so the channel is unambiguous.
     # Multi-channel destinations (Step 12 deferred) will skip this — they
-    # can't pick "the" channel automatically. No-op when v2 config or
+    # can't pick "the" channel automatically. No-op when config or
     # matching route can't be found.
     try:
         _backfill_destination_channel_on_startup(conn, config.DB_PATH)

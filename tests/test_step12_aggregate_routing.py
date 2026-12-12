@@ -23,16 +23,16 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from src import config, config_v2
+from src import config, app_config
 from src.ai import AICallResult, AIClient
 from src.api import build_app
 from src.api_helpers import _resolve_profile_for_channel
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -85,7 +85,7 @@ def _write_two_channel_cfg(tmp_path: Path) -> tuple[Path, Path, Path]:
     _make_profile_json(profile_a, header="HEADER FROM PROFILE A")
     _make_profile_json(profile_b, header="HEADER FROM PROFILE B")
 
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(
             id="acc_primary", name="Primary", phone="+961",
             session_path="x.session",
@@ -127,7 +127,7 @@ def _write_two_channel_cfg(tmp_path: Path) -> tuple[Path, Path, Path]:
             destination_id="dest_main",
         ),),
     )
-    config_v2.save_v2(cfg, cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
     return appdata, profile_a, profile_b
 
 
@@ -183,7 +183,7 @@ def test_resolver_returns_fallback_when_channel_unknown(
     assert resolved is fallback
 
 
-def test_resolver_returns_fallback_when_v2_absent(monkeypatch, tmp_path: Path):
+def test_resolver_returns_fallback_when_config_absent(monkeypatch, tmp_path: Path):
     """Fresh install pre-migration → resolver hands back the fallback."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "no-appdata"))
     clear_profile_cache()
@@ -315,7 +315,7 @@ def test_render_action_terminal_includes_channel_when_set():
     assert "[from: SMC Daily]" in text
 
 
-def test_resolve_channel_name_returns_name_from_v2_cfg(
+def test_resolve_channel_name_returns_name_from_config(
     monkeypatch, tmp_path: Path,
 ):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
@@ -339,7 +339,7 @@ def test_resolve_channel_name_blank_for_none_or_missing(
     assert _resolve_channel_name("ch_deleted") == ""
 
 
-def test_resolve_channel_name_returns_blank_when_v2_absent(
+def test_resolve_channel_name_returns_blank_when_config_absent(
     monkeypatch, tmp_path: Path,
 ):
     monkeypatch.setenv("APPDATA", str(tmp_path / "no-appdata"))
@@ -348,18 +348,18 @@ def test_resolve_channel_name_returns_blank_when_v2_absent(
     assert _resolve_channel_name("ch_a") == ""
 
 
-# ---- ConfigV2.channel_name helper ----------------------------------------
+# ---- AppConfig.channel_name helper ----------------------------------------
 
 
-def test_config_v2_channel_name_returns_name():
-    cfg = ConfigV2(
+def test_app_config_channel_name_returns_name():
+    cfg = AppConfig(
         channels=(Channel(id="ch_x", name="My Channel",
                           account_id="a", chat_id=-1, profile_id="p"),),
     )
     assert cfg.channel_name("ch_x") == "My Channel"
 
 
-def test_config_v2_channel_name_falls_back_to_id():
+def test_app_config_channel_name_falls_back_to_id():
     """Stable identifier when channel not in cfg (e.g. deleted row tag)."""
-    cfg = ConfigV2()
+    cfg = AppConfig()
     assert cfg.channel_name("ch_orphan") == "ch_orphan"

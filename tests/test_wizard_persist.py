@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from src.config_v2 import ConfigV2
-from src.gui.windows._wizard_v2_persist import (
+from src.app_config import AppConfig
+from src.gui.windows._wizard_persist import (
     compose_wizard_entities,
     finalize_wizard_channel,
 )
@@ -116,7 +116,7 @@ def test_compose_defaults_symbol_to_xauusd_when_blank():
 # ---- finalize_wizard_channel ------------------------------------------
 
 
-def _base_cfg() -> ConfigV2:
+def _base_cfg() -> AppConfig:
     return compose_wizard_entities(
         None, stack_name="X", symbol="XAUUSD",
         db_path=Path("/x.db"), api_host="127.0.0.1", api_port=8765,
@@ -156,7 +156,7 @@ def test_finalize_does_not_overwrite_existing_phone():
     don't clobber it on Finish."""
     cfg = _base_cfg()
     from dataclasses import replace as _replace
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=tuple(
             _replace(a, phone="+19999999999")
             for a in cfg.accounts

@@ -101,7 +101,7 @@ class TelegramWizard(QWizard):
 
         self.stack: Stack | None = stack
         # v2 cleanup: when set to True by _WelcomePage's Skip button,
-        # app.py opens the main window straight to V2 Config (the
+        # app.py opens the main window straight to Config (the
         # operator wants multi-channel topology, not single-stack
         # wizard output).
         self.skipped: bool = False
@@ -130,21 +130,50 @@ class TelegramWizard(QWizard):
             self._persist()
         self.service.stop_thread()
 
+    def account_id(self) -> str:
+        """Id of the v2 Account this wizard run signs in.
+
+        The account already routed to this stack's destination when there
+        is one (re-running the wizard on an existing stack); otherwise the
+        placeholder the identity page created (``acc_<slug>``).
+        """
+        if self.stack is None:
+            return ""
+        from src import app_config
+        from src.gui.services.account_credentials import (
+            account_for_destination_db,
+        )
+        from src.gui.windows._wizard_persist import _slug
+        try:
+            cfg = app_config.load_app_config(app_config.config_path())
+            acct = (account_for_destination_db(cfg, self.stack.db_path)
+                    if cfg is not None else None)
+        except Exception:
+            acct = None
+        return acct.id if acct is not None else f"acc_{_slug(self.stack.name, 'stack')}"
+
     def _persist(self) -> None:
         d = self.data
         if self.stack is None:
             return  # nothing to persist if the user cancelled before identity page
         save_remembered_credentials(d.api_id, d.api_hash, d.phone)
+        # The Telegram login belongs to the Account, not the destination:
+        # api_id/api_hash go to the control store beside the session the
+        # sign-in page already stored there.
+        try:
+            from src import account_secrets
+            account_secrets.set_api_creds(self.account_id(), d.api_id, d.api_hash)
+        except Exception as e:
+            QMessageBox.critical(self, "Save failed", f"{type(e).__name__}: {e}")
+            return
         db_path = self.stack.db_path
         if not db_path.parent.exists():
             db_path.parent.mkdir(parents=True, exist_ok=True)
-        session_token = "(db_blob)"  # session lives in DB now; this token is a marker only
+        session_token = "(control_store)"  # session lives in control.db; marker only
         owner_id = int(d.me.id) if d.me is not None else 0
         writes: list[tuple[str, str, str]] = [
             ("ai_provider", d.ai_provider, "str"),
             ("tg_bot_token", d.tg_bot_token, "str"),
-            ("tg_api_id", str(d.api_id), "str"),
-            ("tg_api_hash", d.api_hash, "str"),
             ("tg_phone", d.phone, "str"),
             ("tg_session_name", session_token, "str"),
             ("tg_watched_chat_id", str(d.selected_chat_id), "str"),
@@ -166,11 +195,11 @@ class TelegramWizard(QWizard):
         # phone, fill in Channel + Route + BotBinding in stacks_config.json
         # so the operator goes straight to v2 without an auto-migration.
         try:
-            from src import config_v2
-            from src.gui.windows._wizard_v2_persist import (
+            from src import app_config
+            from src.gui.windows._wizard_persist import (
                 finalize_wizard_channel,
             )
-            cfg = config_v2.load_v2(config_v2.config_path())
+            cfg = app_config.load_app_config(app_config.config_path())
             if cfg is not None:
                 cfg = finalize_wizard_channel(
                     cfg,
@@ -178,10 +207,10 @@ class TelegramWizard(QWizard):
                     chat_id=d.selected_chat_id,
                     account_phone=d.phone,
                 )
-                config_v2.save_v2(cfg)
+                app_config.save_app_config(cfg)
         except Exception:
-            # Non-fatal: per-stack DB writes already succeeded, the v1→v2
-            # migrator will pick this up on next launch.
+            # Non-fatal: per-stack DB writes already succeeded; the
+            # operator can add the Channel + Route in Config.
             pass
 
         QMessageBox.information(
@@ -191,7 +220,7 @@ class TelegramWizard(QWizard):
             f"Channel: {d.selected_chat_title}\n\n"
             "Open Settings to start the services.\n\n"
             "Need to add ANOTHER channel or MT5 terminal? "
-            "Use V2 Config in the main window — Account, Profile, "
+            "Use Config in the main window — Account, Profile, "
             "Destination, Bot and Channel can each be added individually.",
         )
 
@@ -319,7 +348,7 @@ class _PhonePage(_BasePage):
         self._busy.setText("")
         w.service.connected.connect(self._on_connected)
         w.service.code_sent.connect(self._on_code_sent)
-        w.service.connect(w.data.api_id, w.data.api_hash, w.stack.db_path)
+        w.service.connect(w.data.api_id, w.data.api_hash, w.account_id())
 
     def cleanupPage(self) -> None:
         w = self.wiz()
@@ -572,7 +601,7 @@ class _AIProviderPage(_BasePage):
 
         self._anthropic_radio = QRadioButton("Anthropic (Claude)")
         self._openai_radio = QRadioButton("OpenAI (gpt-5)")
-        self._anthropic_radio.setChecked(True)
+        self._openai_radio.setChecked(True)
         group = QButtonGroup(self)
         group.addButton(self._anthropic_radio)
         group.addButton(self._openai_radio)
@@ -607,12 +636,14 @@ class _AIProviderPage(_BasePage):
         anth = db_settings.get_str(w.stack.db_path, "anthropic_api_key")
         openai = db_settings.get_str(w.stack.db_path, "openai_api_key")
         provider = db_settings.get_str(w.stack.db_path, "ai_provider")
-        if provider == "openai" or (openai and not anth):
-            self._openai_radio.setChecked(True)
-            self._key.setText(openai)
-        else:
+        # OpenAI unless Anthropic was chosen, or only an Anthropic key is
+        # saved and no provider has been picked yet.
+        if provider == "anthropic" or (not provider and anth and not openai):
             self._anthropic_radio.setChecked(True)
             self._key.setText(anth)
+        else:
+            self._openai_radio.setChecked(True)
+            self._key.setText(openai)
         self.clear_error()
 
     def validatePage(self) -> bool:
@@ -845,7 +876,7 @@ class _WelcomePage(_BasePage):
             "Skip this if you need a multi-channel topology."
         )
         body = QLabel(
-            "<p>This wizard creates the full set of v2 entities for the "
+            "<p>This wizard creates the full set of config entities for the "
             "common <b>one-channel, one-MT5</b> case:</p>"
             "<ul>"
             "<li><b>Account</b> — your Telegram session (api_id + api_hash + login).</li>"
@@ -866,13 +897,13 @@ class _WelcomePage(_BasePage):
             "<div style='background:#1e2a3a;border-left:3px solid #2962ff;"
             "padding:8px 12px;border-radius:4px;margin-top:10px;'>"
             "<b>Need 2+ channels OR 2+ MT5 terminals?</b><br>"
-            "Click <b>Skip</b> below to go straight to <b>V2 Config</b>, "
+            "Click <b>Skip</b> below to go straight to <b>Config</b>, "
             "where you can add each entity (Account, Profile, Destination, "
             "Bot, Channel) one at a time and wire any topology you want — "
             "mirror routing, aggregate routing, multi-account, etc."
             "</div>"
             f"<p style='color:{current_palette().text_muted};'>Anything you enter can be changed later "
-            "from Settings → Setup wizard, or from V2 Config.</p>"
+            "from Settings → Setup wizard, or from Config.</p>"
         )
         body.setTextFormat(Qt.TextFormat.RichText)
         body.setWordWrap(True)
@@ -882,13 +913,13 @@ class _WelcomePage(_BasePage):
         layout.addStretch()
 
         # Skip button — operator with a multi-channel topology bypasses
-        # the wizard entirely. Returns to V2 Config in the main window
+        # the wizard entirely. Returns to Config in the main window
         # (handled by gui/app.py checking wiz.skipped before checking stack).
         skip_row = QHBoxLayout()
         skip_row.addStretch()
-        self._skip_btn = QPushButton("Skip — use V2 Config")
+        self._skip_btn = QPushButton("Skip — use Config")
         self._skip_btn.setToolTip(
-            "Close this wizard and open the main window. Use V2 Config to "
+            "Close this wizard and open the main window. Use Config to "
             "add Account, Profile, Destination, Bot, and Channel entities "
             "individually — required for multi-channel / multi-MT5 setups."
         )
@@ -899,7 +930,7 @@ class _WelcomePage(_BasePage):
     def _on_skip(self) -> None:
         """Operator chose multi-channel path — signal the wizard to
         close with the 'skipped' marker so app.py knows to open the
-        main window pointed at V2 Config."""
+        main window pointed at Config."""
         w = self.wiz()
         w.skipped = True
         w.reject()
@@ -955,24 +986,24 @@ class _StackIdentityPage(_BasePage):
         if any(ch in name for ch in r'\/:*?"<>|'):
             self.show_error("Channel name can't contain \\ / : * ? \" < > |")
             return False
-        # v2 cleanup: write the full v2 entity set (Account placeholder,
+        # v2 cleanup: write the full config entity set (Account placeholder,
         # Profile, Destination, Bot placeholder) directly to
         # stacks_config.json instead of the v1 StackEntry path. Channel
         # + Route + BotBinding get filled in by _persist() on Finish
         # (after Telethon auth captures the chat_id).
         from src.gui.services.stack_registry import build_stack_for_new_entry
-        from src import config_v2
-        existing_v2 = (
-            config_v2.load_v2(config_v2.config_path())
-            if config_v2.is_v2(config_v2.config_path()) else None
+        from src import app_config
+        existing_config = (
+            app_config.load_app_config(app_config.config_path())
+            if app_config.has_app_config(app_config.config_path()) else None
         )
-        if existing_v2 is not None:
-            for d in existing_v2.destinations:
+        if existing_config is not None:
+            for d in existing_config.destinations:
                 if d.name == name:
                     self.show_error(
                         f"A destination named '{name}' already exists. "
                         "Pick a different name, or close this wizard and "
-                        "edit the existing setup in V2 Config."
+                        "edit the existing setup in Config."
                     )
                     return False
 
@@ -980,20 +1011,20 @@ class _StackIdentityPage(_BasePage):
         new_stack = build_stack_for_new_entry(name, name)
         new_stack.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Compose the new v2 entities. Account + Bot are placeholders
+        # Compose the new config entities. Account + Bot are placeholders
         # (token + Telethon session populate via later wizard pages);
         # Channel + Route + BotBinding are written in _persist() after
         # the operator picks the channel from Telethon's dialog list.
-        from src.gui.windows._wizard_v2_persist import compose_wizard_entities
+        from src.gui.windows._wizard_persist import compose_wizard_entities
         cfg_with_new = compose_wizard_entities(
-            existing_v2,
+            existing_config,
             stack_name=name, symbol=symbol,
             db_path=new_stack.db_path,
             api_host=new_stack.api_host, api_port=new_stack.api_port,
             profile_path=new_stack.profile_path,
             service_names=tuple(new_stack.service_names),
         )
-        config_v2.save_v2(cfg_with_new)
+        app_config.save_app_config(cfg_with_new)
 
         w = self.wiz()
         w.stack = new_stack
@@ -1003,7 +1034,7 @@ class _StackIdentityPage(_BasePage):
         with db.connect(str(new_stack.db_path)) as conn:
             db.init_schema(conn)
         # Profile resolution is now handled by src.ai._resolve_profile_path
-        # via the v2 config (Route → Channel → Profile.path). No need to
+        # via the config (Route → Channel → Profile.path). No need to
         # write channel_profile to settings — kept for v1 back-compat
         # before, removed as part of v1 GUI retirement.
         return True
@@ -1172,7 +1203,7 @@ class _DonePage(_BasePage):
             "<div style='background:#1e2a3a;border-left:3px solid #2962ff;"
             "padding:8px 12px;border-radius:4px;margin-top:10px;'>"
             "<b>Want a second channel or MT5 terminal?</b><br>"
-            "Open <b>V2 Config</b> in the main window. Use Add Account, "
+            "Open <b>Config</b> in the main window. Use Add Account, "
             "Add Profile, Add Destination, Add Bot, Add Channel — each "
             "is a separate dialog so you can build mirror / aggregate / "
             "multi-account topologies without re-running this wizard."

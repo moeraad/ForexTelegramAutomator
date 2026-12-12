@@ -32,18 +32,18 @@ def resolve_profile_path(db_path: Path | str, legacy_path: Path | str | None = N
     return live
 
 
-def _load_v2_config():
-    """Load the v2 config, or None if missing / not v2 / unreadable.
+def _load_app_config():
+    """Load the config, or None if missing / not v2 / unreadable.
 
     Tolerant by design — the GUI must never crash because the config is
     absent or still v1; callers fall back to the active-stack hint.
     """
     try:
-        from src import config_v2
-        path = config_v2.config_path()
-        if not config_v2.is_v2(path):
+        from src import app_config
+        path = app_config.config_path()
+        if not app_config.has_app_config(path):
             return None
-        return config_v2.load_v2(path)
+        return app_config.load_app_config(path)
     except Exception:
         return None
 
@@ -55,7 +55,7 @@ def resolve_channel_profile_path(
     fallback_db_path: Path | str | None = None,
     fallback_legacy: Path | str | None = None,
 ) -> Path:
-    """Resolve the live profile.json for a channel via the v2 entity model.
+    """Resolve the live profile.json for a channel via the config entity model.
 
     Walks Channel(``source_channel_id``) → its Route → Destination → that
     destination's DB dir → db-adjacent ``profile.json`` — the exact file the
@@ -68,11 +68,11 @@ def resolve_channel_profile_path(
     The v2 ``Profile.path`` is deliberately NOT the primary source: it points at
     the bundled ``channels/<name>.json`` location, which the runtime ignores in
     favour of the db-adjacent file (and is frequently stale). It is consulted
-    only as a fallback. When the v2 config / channel / route can't be resolved,
+    only as a fallback. When the config / channel / route can't be resolved,
     fall back to the caller-supplied active-stack ``db_path`` / ``legacy`` so
     single-stack behaviour is preserved.
     """
-    cfg = config if config is not None else _load_v2_config()
+    cfg = config if config is not None else _load_app_config()
     if cfg is not None:
         ch = cfg.channel(source_channel_id)
         if ch is not None:

@@ -239,7 +239,7 @@ def _resolve_tailer_conns_for_bot(
     destination DBs (``scope=global``, or ``scope=channel`` for a
     channel that mirrors). This helper:
 
-      1. Reads v2 config for the bot's bindings.
+      1. Reads config for the bot's bindings.
       2. Resolves the set of Destinations the bot serves.
       3. Returns ``[local_conn, *new_conns]`` — local always first so
         single-destination bots see the unchanged single-conn path
@@ -250,11 +250,11 @@ def _resolve_tailer_conns_for_bot(
     """
     from pathlib import Path as _Path
     try:
-        from src import config_v2
-        cfg_path = config_v2.config_path()
-        if not config_v2.is_v2(cfg_path):
+        from src import app_config
+        cfg_path = app_config.config_path()
+        if not app_config.has_app_config(cfg_path):
             return [local_conn]
-        cfg = config_v2.load_v2(cfg_path)
+        cfg = app_config.load_app_config(cfg_path)
         if cfg is None:
             return [local_conn]
         dests = cfg.destinations_for_bot(bot_id)
@@ -368,7 +368,7 @@ async def post_init(app: Application):
     # the legacy notification_dispatcher polling. Mutex enforced here
     # (never both) — the legacy path uses actions.notified_at while the
     # tailer uses bot_outbox.delivered_at, and dispatch_notification in
-    # api.py is a no-op when no v2 binding exists, so the two paths
+    # api.py is a no-op when no binding exists, so the two paths
     # cleanly partition the work between v1 (legacy) and v2 (tailer)
     # deployments.
     from src.notification_dispatcher import resolve_bot_id_for_destination
@@ -398,7 +398,7 @@ async def post_init(app: Application):
                 "OutboxTailer startup: suppressed %d backlog row(s) for bot_id=%s",
                 suppressed, bot_id,
             )
-        log.info("notification path: v2 OutboxTailer (bot_id=%s)", bot_id)
+        log.info("notification path: OutboxTailer (bot_id=%s)", bot_id)
         _supervise(asyncio.create_task(tailer.run_forever()),
                    "bot_outbox_tailer")
         # Day-3 cleanup: position-close DMs now flow through the tailer
@@ -407,7 +407,7 @@ async def post_init(app: Application):
         # produce duplicate DMs.
     else:
         log.info("notification path: legacy notification_dispatcher "
-                 "(no v2 binding found for this destination)")
+                 "(no binding found for this destination)")
         _supervise(asyncio.create_task(notification_dispatcher(app)),
                    "notification_dispatcher")
         # No v2 binding → no dispatch_notification fires. Legacy

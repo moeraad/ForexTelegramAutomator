@@ -10,7 +10,7 @@ the worker's loop, never on the UI thread.
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 import os
 import threading
 from dataclasses import dataclass
@@ -26,9 +26,12 @@ from telethon.errors import (
     PhoneCodeExpiredError,
     PhoneCodeInvalidError,
     PhoneNumberInvalidError,
+    SendCodeUnavailableError,
     SessionPasswordNeededError,
 )
 from telethon.tl.types import Channel, Chat, User
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,81 @@ class Me:
     username: str
 
 
+@dataclass(frozen=True)
+class CodeDelivery:
+    """Where Telegram says it delivered the login code (from ``auth.SentCode``).
+
+    ``summary`` is plain text phrased to follow "Code sent ..." in the UI.
+    ``next_label`` names the fallback channel a resend would use ("" when
+    Telegram offers none); ``timeout`` is Telegram's suggested wait in
+    seconds before falling back (0 = not given).
+    """
+    channel: str
+    summary: str
+    next_label: str = ""
+    timeout: int = 0
+
+
+_NEXT_TYPE_LABELS = {
+    "CodeTypeSms": "SMS",
+    "CodeTypeCall": "phone call",
+    "CodeTypeFlashCall": "flash call",
+    "CodeTypeMissedCall": "missed call",
+    "CodeTypeFragmentSms": "Fragment SMS",
+}
+
+
+def describe_sent_code(sent) -> CodeDelivery:
+    """Translate Telethon's ``auth.SentCode`` into an operator-facing answer
+    to "where did my code go?".
+
+    Telegram's default for a number that is already logged in somewhere is
+    an in-app message (``SentCodeTypeApp``), NOT an SMS — the usual reason a
+    code "never arrives". Dispatches on the type's class name so a Telethon
+    layer bump that adds or drops a type can't break the import.
+    """
+    t = getattr(sent, "type", None)
+    name = type(t).__name__
+    length = getattr(t, "length", None)
+    if name == "SentCodeTypeApp":
+        channel, summary = "app", (
+            'to your Telegram app, not by SMS. Open the chat named "Telegram" '
+            "on a phone or desktop where this number is already logged in"
+        )
+    elif name in ("SentCodeTypeSms", "SentCodeTypeSmsWord", "SentCodeTypeSmsPhrase"):
+        channel, summary = "sms", "by SMS to this phone number"
+    elif name == "SentCodeTypeCall":
+        channel, summary = "call", "by an automated phone call to this number"
+    elif name == "SentCodeTypeFlashCall":
+        channel, summary = "flash_call", (
+            "by a flash call: the code is the last digits of the number that calls you"
+        )
+    elif name == "SentCodeTypeMissedCall":
+        digits = f"last {length} digits" if length else "last digits"
+        channel, summary = "missed_call", (
+            f"by a missed call: the code is the {digits} of the number that calls you"
+        )
+    elif name == "SentCodeTypeEmailCode":
+        pattern = getattr(t, "email_pattern", "") or "your login email"
+        channel, summary = "email", f"by email to {pattern}"
+    elif name == "SentCodeTypeSetUpEmailRequired":
+        channel, summary = "email_setup", "nowhere: Telegram wants a login email set up first"
+    elif name == "SentCodeTypeFragmentSms":
+        url = getattr(t, "url", "") or "fragment.com"
+        channel, summary = "fragment", f"to Fragment (anonymous number). Open {url}"
+    elif name == "SentCodeTypeFirebaseSms":
+        channel, summary = "firebase", (
+            "through Firebase SMS verification, which usually never arrives "
+            "for third-party apps like this one"
+        )
+    else:
+        channel, summary = "unknown", f"by a method this app does not recognise ({name})"
+    next_label = _NEXT_TYPE_LABELS.get(type(getattr(sent, "next_type", None)).__name__, "")
+    timeout = getattr(sent, "timeout", None) or 0
+    return CodeDelivery(channel=channel, summary=summary,
+                        next_label=next_label, timeout=int(timeout))
+
+
 def sessions_dir() -> Path:
     appdata = os.environ.get("APPDATA", str(Path.home()))
     d = Path(appdata) / "CopyTrades" / "sessions"
@@ -61,18 +139,14 @@ def session_path(stack_name: str) -> Path:
     return sessions_dir() / f"{stack_name}.session"
 
 
-def telegram_settings_path() -> Path:
-    appdata = os.environ.get("APPDATA", str(Path.home()))
-    return Path(appdata) / "CopyTrades" / "telegram.json"
-
-
 def load_remembered_credentials() -> tuple[int | None, str, str]:
-    p = telegram_settings_path()
-    if not p.exists():
-        return None, "", ""
+    """Wizard prefill, read from the control store."""
+    from src import account_secrets
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+        data = account_secrets.get_remembered()
+    except Exception:
+        data = None
+    if data is None:
         return None, "", ""
     api_id = data.get("api_id")
     return (
@@ -83,15 +157,9 @@ def load_remembered_credentials() -> tuple[int | None, str, str]:
 
 
 def save_remembered_credentials(api_id: int, api_hash: str, phone: str) -> None:
-    p = telegram_settings_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(
-        json.dumps(
-            {"api_id": api_id, "api_hash": api_hash, "last_phone": phone},
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    """Remember the wizard's inputs in the control store."""
+    from src import account_secrets
+    account_secrets.set_remembered(api_id, api_hash, phone)
 
 
 def _classify_dialog(entity) -> tuple[str, bool, bool]:
@@ -116,6 +184,9 @@ class TelegramSessionService(QObject):
 
     connected = Signal(bool)
     code_sent = Signal(str)
+    # Emitted just BEFORE ``code_sent`` with a ``CodeDelivery`` saying where
+    # Telegram actually sent the code (app message vs SMS vs email ...).
+    code_delivery = Signal(object)
     signed_in = Signal()
     password_required = Signal()
     signed_out = Signal()
@@ -125,7 +196,7 @@ class TelegramSessionService(QObject):
     disconnected = Signal()
     # Step "Add Account with Telethon" — returns the in-memory StringSession
     # blob to the caller so it can persist it wherever it wants (per-account
-    # file, destination DB, etc.) without coupling this service to v2 config.
+    # file, destination DB, etc.) without coupling this service to config.
     session_snapshot = Signal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -134,7 +205,7 @@ class TelegramSessionService(QObject):
         self._client: TelegramClient | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
-        self._db_path: Path | None = None
+        self._account_id: str = ""
 
     def start_thread(self) -> None:
         if self._thread is not None:
@@ -181,22 +252,23 @@ class TelegramSessionService(QObject):
 
     def connect(
         self, api_id: int, api_hash: str,
-        db_path: Path | None = None, session_blob: str = "",
+        account_id: str = "", session_blob: str = "",
     ) -> None:
         """Connect / re-connect the Telethon client.
 
-        ``db_path`` is optional: when provided, ``_persist_session_blob``
-        writes the StringSession into that DB's ``settings.tg_session_blob``
-        after a successful sign-in (the stack-setup wizard's path). When
-        None, the Add-Account dialog flow uses ``snapshot_session`` instead
-        to grab the blob and save it wherever it wants.
+        ``account_id`` is optional: when provided, the session stored for
+        that account in the control store is reused, and a successful
+        sign-in stores the new StringSession there (the setup wizard's
+        path). When empty, the Add-Account dialog flow uses
+        ``snapshot_session`` instead to grab the blob and store it once
+        the account id is known.
 
         ``session_blob`` is optional: when given, ``_connect`` instantiates
         the Telethon client with this StringSession directly — used by
         the Add Channel dialog's channel-picker flow to re-attach an
-        already-authed account without touching a DB.
+        already-authed account.
         """
-        self._db_path = db_path
+        self._account_id = account_id or ""
         self._session_blob_override = session_blob
         self._submit(self._connect(api_id, api_hash))
 
@@ -210,6 +282,17 @@ class TelegramSessionService(QObject):
         self._submit(self._snapshot_session())
 
     def send_code(self, phone: str) -> None:
+        self._submit(self._send_code(phone))
+
+    def resend_code(self, phone: str) -> None:
+        """Ask Telegram to deliver the code again via its fallback channel.
+
+        Telethon caches the phone_code_hash per phone on the client, so a
+        second ``send_code_request`` for the same phone issues
+        ``auth.ResendCodeRequest`` (next delivery type, typically SMS)
+        instead of starting a new login. ``code_sent`` fires again with the
+        new hash.
+        """
         self._submit(self._send_code(phone))
 
     def sign_in(self, phone: str, code: str, phone_code_hash: str) -> None:
@@ -240,13 +323,14 @@ class TelegramSessionService(QObject):
             except Exception:
                 pass
         try:
-            from src import db_settings
             # Caller-supplied blob (Add Channel re-attach flow) wins;
-            # otherwise read from db_path (wizard flow); otherwise empty
-            # (Add Account flow, where sign-in produces the first blob).
+            # otherwise the account's stored session (wizard flow);
+            # otherwise empty (Add Account flow, where sign-in produces
+            # the first blob).
             existing = getattr(self, "_session_blob_override", "") or ""
-            if not existing and self._db_path is not None and self._db_path.exists():
-                existing = db_settings.get_str(self._db_path, "tg_session_blob", "")
+            if not existing and self._account_id:
+                from src import account_secrets
+                existing = account_secrets.get_session_by_id(self._account_id)
             self._client = TelegramClient(StringSession(existing), api_id, api_hash)
             await self._client.connect()
             authorized = await self._client.is_user_authorized()
@@ -262,7 +346,32 @@ class TelegramSessionService(QObject):
             return
         try:
             result = await self._client.send_code_request(phone)
+            delivery = describe_sent_code(result)
+            # No phone number in the log line — just the delivery channel.
+            log.info(
+                "login code requested: type=%s next=%s timeout=%s",
+                type(result.type).__name__,
+                type(result.next_type).__name__, result.timeout,
+            )
+            if delivery.channel == "email_setup":
+                self.error.emit(
+                    "email_setup_required",
+                    "Telegram did not send a code: this number must have a "
+                    "login email set up first. Add one in an official "
+                    "Telegram app (Settings > Privacy and Security), then "
+                    "try again.",
+                )
+                return
+            self.code_delivery.emit(delivery)
             self.code_sent.emit(result.phone_code_hash)
+        except ApiIdInvalidError:
+            self.error.emit("api_id_invalid", "API ID / Hash is invalid. Check my.telegram.org.")
+        except SendCodeUnavailableError:
+            self.error.emit(
+                "resend_unavailable",
+                "Telegram has no other way to deliver this code right now. "
+                "Use the code already sent, or cancel and try again in a few minutes.",
+            )
         except PhoneNumberInvalidError:
             self.error.emit("phone_invalid", "Phone number format is invalid. Use +<country><number>.")
         except FloodWaitError as e:
@@ -271,13 +380,13 @@ class TelegramSessionService(QObject):
             self.error.emit("send_code_failed", f"{type(e).__name__}: {e}")
 
     def _persist_session_blob(self) -> None:
-        if self._client is None or self._db_path is None:
+        if self._client is None or not self._account_id:
             return
         try:
-            from src import db_settings
+            from src import account_secrets
             blob = self._client.session.save()
             if blob:
-                db_settings.set_str(self._db_path, "tg_session_blob", blob)
+                account_secrets.set_session(self._account_id, blob)
         except Exception:
             pass
 
@@ -376,10 +485,10 @@ class TelegramSessionService(QObject):
         except Exception:
             pass
         self._client = None
-        if self._db_path is not None and self._db_path.exists():
+        if self._account_id:
             try:
-                from src import db_settings
-                db_settings.set_str(self._db_path, "tg_session_blob", "")
+                from src import account_secrets
+                account_secrets.set_session(self._account_id, "")
             except Exception:
                 pass
         self.signed_out.emit()

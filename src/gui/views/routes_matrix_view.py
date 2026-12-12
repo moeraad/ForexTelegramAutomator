@@ -11,22 +11,22 @@ Why a matrix and not a list:
   - Aggregate topology (N channels → one destination) reads as a
     column with multiple cells filled.
   - Mesh + 1:1 are visually obvious.
-  - The text-based Routes tab in ``v2_config_view`` requires the operator
+  - The text-based Routes tab in ``config_view`` requires the operator
     to mentally cross-reference rows; the matrix shows the topology
     directly.
 
-Mutations are pure transforms in ``config_v2`` (``with_route_added``,
+Mutations are pure transforms in ``app_config`` (``with_route_added``,
 ``with_route_removed``, ``with_route_sizing``) — this view is the UI
 on top of them. Save flushes to ``stacks_config.json``; the API/listener
-processes pick up the change via mtime-cached ``load_v2`` on the next
+processes pick up the change via mtime-cached ``load_app_config`` on the next
 message (no restart needed).
 
 What's NOT here (deferred):
   - Per-cell halt toggle. Halt lives on the Channels/Routes tabs in
-    V2 Config (Step 15). Adding a third element per cell would crowd the
-    grid; operators wanting per-route halt jump to V2 Config → Routes.
+    Config (Step 15). Adding a third element per cell would crowd the
+    grid; operators wanting per-route halt jump to Config → Routes.
   - BotBinding hookup at route creation. The matrix only manages the
-    Routes table; bindings stay in the v2 config view.
+    Routes table; bindings stay in the config view.
   - Export / sort / filter. Plan flags these as nice-to-haves; not
     needed for the operator-rare config-edit flow.
 """
@@ -56,8 +56,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src import config_v2
-from src.config_v2 import ConfigV2
+from src import app_config
+from src.app_config import AppConfig
 from src.gui.services.stack_registry import Stack
 from src.gui.theme import current_palette
 
@@ -70,7 +70,7 @@ class RoutesMatrixView(QWidget):
     def __init__(self, stack: Stack) -> None:
         super().__init__()
         self._stack = stack
-        self._cfg: ConfigV2 | None = None
+        self._cfg: AppConfig | None = None
         # When True, cell signals fired by ``refresh()`` must be ignored —
         # they're echoes of the operator's previous change, not new intent.
         self._suspend_signals = False
@@ -134,20 +134,20 @@ class RoutesMatrixView(QWidget):
     # ---- Data loading -----------------------------------------------------
 
     def refresh(self) -> None:
-        cfg_path = config_v2.config_path()
+        cfg_path = app_config.config_path()
         cfg = None
-        if config_v2.is_v2(cfg_path):
+        if app_config.has_app_config(cfg_path):
             try:
-                cfg = config_v2.load_v2(cfg_path)
+                cfg = app_config.load_app_config(cfg_path)
             except Exception as e:  # noqa: BLE001
                 self._summary.setText(
                     f"<span style='color:#ef5350;'>"
-                    f"Failed to load v2 config: {e}</span>"
+                    f"Failed to load config: {e}</span>"
                 )
         if cfg is None:
             self._cfg = None
             self._summary.setText(
-                "<span style='color:#ff9800;'>No v2 config found at "
+                "<span style='color:#ff9800;'>No config found at "
                 f"{cfg_path}. Open Settings to migrate.</span>"
             )
             self._table.clear()
@@ -166,7 +166,7 @@ class RoutesMatrixView(QWidget):
         )
         self._populate_grid(cfg)
 
-    def _populate_grid(self, cfg: ConfigV2) -> None:
+    def _populate_grid(self, cfg: AppConfig) -> None:
         self._suspend_signals = True
         try:
             channels = list(cfg.channels)
@@ -215,15 +215,15 @@ class RoutesMatrixView(QWidget):
         )
         try:
             if checked and existing is None:
-                new_cfg = config_v2.with_route_added(
+                new_cfg = app_config.with_route_added(
                     self._cfg,
                     channel_id=channel_id, destination_id=destination_id,
                 )
             elif not checked and existing is not None:
-                new_cfg = config_v2.with_route_removed(self._cfg, existing.id)
+                new_cfg = app_config.with_route_removed(self._cfg, existing.id)
             else:
                 return  # already in the requested state
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
             self._cfg = new_cfg
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
@@ -241,8 +241,8 @@ class RoutesMatrixView(QWidget):
         if self._cfg is None:
             return
         cfg = self._cfg
-        from src import config_v2 as _cv2
-        cfg_path = _cv2.config_path()
+        from src import app_config as _ac
+        cfg_path = _ac.config_path()
         _tm3 = current_palette().text_muted
         self._summary.setText(
             f"<span style='color:{_tm3};'>"
@@ -272,10 +272,10 @@ class RoutesMatrixView(QWidget):
         if abs(existing.sizing_multiplier - value) < 1e-9:
             return
         try:
-            new_cfg = config_v2.with_route_sizing(
+            new_cfg = app_config.with_route_sizing(
                 self._cfg, existing.id, value,
             )
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
             self._cfg = new_cfg
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
@@ -301,7 +301,7 @@ class RoutesMatrixView(QWidget):
             return
         try:
             new_cfg = dlg.apply(self._cfg)
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
             self._cfg = new_cfg
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
@@ -439,7 +439,7 @@ class _EditRouteRulesDialog(QDialog):
 
     def __init__(
         self,
-        cfg: "ConfigV2",
+        cfg: "AppConfig",
         route_id: str,
         parent: QWidget | None = None,
     ) -> None:
@@ -557,9 +557,9 @@ class _EditRouteRulesDialog(QDialog):
             return ()
         return tuple(out)
 
-    def apply(self, cfg: "ConfigV2") -> "ConfigV2":
+    def apply(self, cfg: "AppConfig") -> "AppConfig":
         """Apply both Step-20 and Step-21 transforms in one save."""
-        new_cfg = config_v2.with_route_rules(
+        new_cfg = app_config.with_route_rules(
             cfg, self._route_id,
             max_lots=float(self._max_lots.value()),
             min_account_balance=float(self._min_balance.value()),
@@ -567,7 +567,7 @@ class _EditRouteRulesDialog(QDialog):
             allowed_action_types=self._checked_action_types(),
             time_of_day_filter=self._time_window.text().strip(),
         )
-        new_cfg = config_v2.with_route_failover(
+        new_cfg = app_config.with_route_failover(
             new_cfg, self._route_id,
             self._fallback.currentData() or "",
         )

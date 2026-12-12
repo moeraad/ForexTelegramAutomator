@@ -10,7 +10,7 @@ Validation invariants:
   - Same (channel, destination) cannot be checked twice (one Route per cell)
   - Unknown channel/destination/route ids raise ValueError
   - Negative sizing_multiplier rejected
-  - All transforms return NEW ConfigV2 instances (immutability)
+  - All transforms return NEW AppConfig instances (immutability)
   - Route id is deterministic when not specified (no churn across
     toggle-off + toggle-on)
 """
@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import pytest
 
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Route,
     with_route_added,
@@ -32,8 +32,8 @@ from src.config_v2 import (
 )
 
 
-def _cfg() -> ConfigV2:
-    return ConfigV2(
+def _cfg() -> AppConfig:
+    return AppConfig(
         accounts=(Account(
             id="acc_primary", name="P", phone="",
             session_path="", service_name="CT-Listener-acc_primary",
@@ -170,7 +170,7 @@ def test_with_route_removed_drops_scope_route_bindings():
         _cfg(), channel_id="ch_a", destination_id="dest_x",
         route_id="r_target",
     )
-    cfg_with_binding = ConfigV2(
+    cfg_with_binding = AppConfig(
         accounts=cfg.accounts, channels=cfg.channels,
         destinations=cfg.destinations, bots=cfg.bots, routes=cfg.routes,
         bot_bindings=(

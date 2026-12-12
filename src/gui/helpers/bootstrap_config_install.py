@@ -51,7 +51,7 @@ def _parse_spec(path: Path) -> list[dict] | None:
         raw = path.read_text(encoding="utf-8")
     except OSError as e:
         error(
-            "CopyTrades - v2 services install",
+            "CopyTrades - services install",
             f"could not read spec file:\n  {path}\n\n{e}",
         )
         return None
@@ -59,13 +59,13 @@ def _parse_spec(path: Path) -> list[dict] | None:
         data = json.loads(raw)
     except json.JSONDecodeError as e:
         error(
-            "CopyTrades - v2 services install",
+            "CopyTrades - services install",
             f"spec file is not valid JSON ({path}):\n\n{e}",
         )
         return None
     if not isinstance(data, list):
         error(
-            "CopyTrades - v2 services install",
+            "CopyTrades - services install",
             "spec must be a JSON list of service entries; got "
             f"{type(data).__name__}",
         )
@@ -96,7 +96,7 @@ def _dedup_spec(entries: list[dict]) -> list[dict]:
 def main(argv: list[str]) -> int:
     if len(argv) < 1:
         error(
-            "CopyTrades - v2 services install",
+            "CopyTrades - services install",
             "helper invoked with no spec file; expected argv: "
             "<spec_json_path> [<project_dir>]",
         )
@@ -107,7 +107,7 @@ def main(argv: list[str]) -> int:
         return 3
     entries = _dedup_spec(entries)
     if not entries:
-        info("v2 install: no services to register (spec was empty)")
+        info("install: no services to register (spec was empty)")
         return 0
 
     # Project_dir resolution priority:
@@ -124,7 +124,7 @@ def main(argv: list[str]) -> int:
         project_dir = spec_path.parent
     runner, mode, err_msg = _resolve_runner(project_dir)
     if runner is None:
-        error("CopyTrades - v2 services install", err_msg or "runner not found")
+        error("CopyTrades - services install", err_msg or "runner not found")
         return 4
     info(f"runner: {runner} (mode={mode})")
 
@@ -148,11 +148,11 @@ def main(argv: list[str]) -> int:
 
     if failures:
         error(
-            "CopyTrades - v2 services install",
+            "CopyTrades - services install",
             "Some services could not be registered:\n\n" + "\n".join(failures),
         )
         return 5
-    info(f"v2 install: registered {len(entries)} service(s)")
+    info(f"install: registered {len(entries)} service(s)")
     return 0
 
 

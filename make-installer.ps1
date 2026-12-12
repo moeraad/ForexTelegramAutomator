@@ -35,7 +35,8 @@ function Find-Iscc {
     if ($cmd) { return $cmd.Source }
     $candidates = @(
         "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
-        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe"
     )
     foreach ($c in $candidates) { if (Test-Path $c) { return $c } }
     throw @"
@@ -55,6 +56,31 @@ if (-not (Test-Path $venvPython)) {
     throw "Python venv missing at $venvPython. Run: python -m venv .venv && .venv\Scripts\pip install -e .[dev]"
 }
 
+# ---- sync + verify runtime dependencies ----------------------------------
+# PyInstaller silently skips any module it can't import, producing an
+# installer that only fails at launch on the target machine
+# (ModuleNotFoundError). Install the declared deps, then refuse to build
+# unless every third-party package the app imports is actually present.
+if (-not $SkipPyInstaller) {
+    Write-Host "Syncing dependencies from pyproject.toml..." -ForegroundColor Cyan
+    & $venvPython -m pip install --quiet --disable-pip-version-check -e .
+    if ($LASTEXITCODE -ne 0) { throw "pip install -e . failed (exit $LASTEXITCODE)" }
+    $required = "PySide6", "qfluentwidgets", "pyqtgraph", "telethon", "telegram",
+                "anthropic", "openai", "fastapi", "uvicorn", "pydantic", "httpx",
+                "yfinance", "certifi", "dotenv", "pyaes", "rsa"
+    # Real imports, not find_spec: a package can be "installed" yet empty
+    # (seen with a bad cached pyaes wheel), which only an import catches.
+    $check = "import importlib, sys`nm = []`n" +
+             "for n in sys.argv[1:]:`n" +
+             "    try: importlib.import_module(n)`n" +
+             "    except Exception: m.append(n)`n" +
+             "print(' '.join(m)); sys.exit(1 if m else 0)"
+    $missing = & $venvPython -c $check @required
+    if ($LASTEXITCODE -ne 0) {
+        throw "Modules missing from the venv: $missing. Add them to pyproject.toml dependencies and re-run."
+    }
+}
+
 # ---- kill any running app so PyInstaller can overwrite dist\ -------------
 Get-Process -Name "CopyTrades" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
@@ -71,7 +97,7 @@ if (-not $SkipPyInstaller) {
 } else {
     Write-Host "[1/2] Skipping PyInstaller (--SkipPyInstaller)" -ForegroundColor DarkYellow
     if (-not (Test-Path "dist\CopyTrades\CopyTrades.exe")) {
-        throw "dist\CopyTrades\CopyTrades.exe missing — drop --SkipPyInstaller for the first build"
+        throw "dist\CopyTrades\CopyTrades.exe missing - drop --SkipPyInstaller for the first build"
     }
 }
 

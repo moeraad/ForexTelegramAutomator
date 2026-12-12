@@ -1,7 +1,6 @@
 """Discover available CopyTrades stacks (channel profile + project + ports)."""
 from __future__ import annotations
 
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -82,6 +81,18 @@ def _parse_env_file(env_path: Path) -> dict[str, str]:
 def _default_db_path(stack_name: str) -> Path:
     appdata = os.environ.get("APPDATA") or str(Path.home())
     return Path(appdata) / "CopyTrades" / stack_name / "copytrades.db"
+
+
+def profiles_dir() -> Path:
+    """Where channel-profile JSON files created in the app are kept:
+    ``%APPDATA%/CopyTrades/channels``.
+
+    NOT ``BASE_DIR/channels``: in an installed build BASE_DIR is the
+    install folder, which the installer deletes on every upgrade — a
+    profile saved there was lost with the reinstall.
+    """
+    appdata = os.environ.get("APPDATA") or str(Path.home())
+    return Path(appdata) / "CopyTrades" / "channels"
 
 
 def _default_profile_path(stack_name: str) -> Path:
@@ -174,65 +185,21 @@ def _build_stack(
     )
 
 
-def _discover_from_config(cfg_path: Path) -> list[Stack]:
-    data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    stacks: list[Stack] = []
-    for entry in data.get("stacks", []):
-        name = entry["name"]
-        profile_path = Path(entry["profile_path"])
-        project_path = Path(entry.get("project_path", BASE_DIR))
-        sn = entry.get("service_names")
-        services: tuple[str, str, str] | None
-        services = tuple(sn) if sn and len(sn) == 3 else None  # type: ignore[assignment]
-        db_override = Path(entry["db_path"]) if entry.get("db_path") else None
-        stacks.append(_build_stack(name, profile_path, project_path, services, db_override))
-    return stacks
-
-
-def _discover_from_channels_dir() -> list[Stack]:
-    channels_dir = BASE_DIR / "channels"
-    stacks: list[Stack] = []
-    if not channels_dir.exists():
-        return stacks
-    for profile in sorted(channels_dir.glob("*.json")):
-        if profile.stem.endswith("_draft"):
-            continue
-        stacks.append(_build_stack(profile.stem, profile, BASE_DIR, None))
-    return stacks
-
-
 def discover_stacks() -> list[Stack]:
-    """Discover stacks for the GUI.
+    """Discover stacks for the GUI from the config.
 
-    Compat shim for the v2 multi-channel architecture (see
-    ``docs/plans/2026-05-23-multi-channel-routing.md``, Step 1):
-
-    1. If the config file is v1, auto-migrate to v2 in-place, backing up
-       the v1 file as ``stacks_config.json.v1.bak``. One-shot, idempotent.
-    2. Always read from v2 after that and derive synthetic Stack objects
-       (one per Route) so existing GUI views continue to work unchanged
-       until Step 9 reworks them around the new entity model.
+    Derives synthetic Stack objects (one per Destination with an enabled
+    route) so the per-destination GUI views have a scope handle.
     """
-    cfg = _stacks_config_path()
-    if not cfg.exists():
-        return []
-    from src import config_v2
-    if not config_v2.is_v2(cfg):
-        from src.migrations.config_v1_to_v2 import migrate, write_with_backup
-        migrated = migrate(cfg)
-        if migrated is not None:
-            write_with_backup(migrated, cfg)
-    config = config_v2.load_v2(cfg)
+    from src import app_config
+    config = app_config.load_app_config(_stacks_config_path())
     if config is None:
-        # Shouldn't happen: either we just migrated or it was already v2.
-        # Fall back to the v1 reader so the GUI doesn't crash on a corrupt
-        # config; a corrupt config is the operator's problem to fix.
-        return _discover_from_config(cfg)
-    return _stacks_from_v2(config)
+        return []
+    return _stacks_from_config(config)
 
 
-def _stacks_from_v2(config) -> list[Stack]:
-    """Derive Stack scope-handles from a v2 ConfigV2.
+def _stacks_from_config(config) -> list[Stack]:
+    """Derive Stack scope-handles from a v2 AppConfig.
 
     Phase-1 cleanup: ONE Stack per Destination (was: per Route). When a
     destination serves N channels via mirror/aggregate, the resulting

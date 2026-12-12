@@ -43,14 +43,50 @@ _FIELD_ORDER = (
 )
 
 
-def profile_path(stack_name: str) -> Path:
-    """Resolve a stack's profile JSON path.
+def _configured_profile_path(name: str) -> Path | None:
+    """The file the config records for the profile called ``name``, or
+    None when the config has no such profile.
 
-    Default location: %APPDATA%/CopyTrades/<stack>/profile.json.
-    Falls back to the legacy <project>/channels/<stack>.json if it
-    exists there but not under APPDATA — keeps already-running setups
-    working until the one-shot migration moves them.
+    A recorded path that no longer exists (config carried over from
+    another install) falls back to a same-named file in the places
+    profiles are kept; failing that the recorded path is returned as-is,
+    so callers report and create the file where the config points.
     """
+    try:
+        from src import app_config
+        cfg = app_config.load_app_config(app_config.config_path())
+    except Exception:  # noqa: BLE001 - unreadable config = no config
+        return None
+    if cfg is None:
+        return None
+    for prof in cfg.profiles:
+        if prof.name != name or not prof.path:
+            continue
+        recorded = Path(prof.path)
+        if recorded.exists():
+            return recorded
+        from src.gui.services.stack_registry import profiles_dir
+        for candidate in (profiles_dir() / recorded.name,
+                          BASE_DIR / "channels" / recorded.name):
+            if candidate.exists():
+                return candidate
+        return recorded
+    return None
+
+
+def profile_path(stack_name: str) -> Path:
+    """Resolve a profile's JSON path. Every load AND save goes through
+    here, so the editor always writes the file it read.
+
+    Priority:
+      1. The path the config records for a Profile with this name.
+      2. %APPDATA%/CopyTrades/<stack>/profile.json.
+      3. The legacy <project>/channels/<stack>.json if it exists there
+         but not under APPDATA.
+    """
+    configured = _configured_profile_path(stack_name)
+    if configured is not None:
+        return configured
     from src.gui.services.stack_registry import _default_profile_path
     appdata_path = _default_profile_path(stack_name)
     legacy_path = BASE_DIR / "channels" / f"{stack_name}.json"

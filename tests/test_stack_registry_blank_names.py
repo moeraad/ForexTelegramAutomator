@@ -1,4 +1,4 @@
-"""Regression test: _stacks_from_v2 must derive a non-blank service_name
+"""Regression test: _stacks_from_config must derive a non-blank service_name
 triple even when v2 entities have empty service_name fields.
 
 The bug: a v2 Account/Destination/Bot with ``service_name=""`` produced
@@ -11,21 +11,21 @@ when the v2 entity's service_name is blank.
 """
 from __future__ import annotations
 
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
 )
-from src.gui.services.stack_registry import _derive_service_names, _stacks_from_v2
+from src.gui.services.stack_registry import _derive_service_names, _stacks_from_config
 
 
-def _cfg_with_blanks(*, account_svc="", dest_svc="", bot_svc="") -> ConfigV2:
-    return ConfigV2(
+def _cfg_with_blanks(*, account_svc="", dest_svc="", bot_svc="") -> AppConfig:
+    return AppConfig(
         accounts=(Account(
             id="acc_a", name="A", phone="", session_path="",
             service_name=account_svc,
@@ -56,7 +56,7 @@ def test_all_blank_service_names_fall_back_to_derived():
     service touching the destination (API + N bots + N accounts), all
     derived non-blank. The primary_* headlines pin one per role."""
     cfg = _cfg_with_blanks()
-    stacks = _stacks_from_v2(cfg)
+    stacks = _stacks_from_config(cfg)
     assert len(stacks) == 1
     s = stacks[0]
     # No blanks anywhere.
@@ -71,7 +71,7 @@ def test_only_account_blank_uses_derived_listener():
     cfg = _cfg_with_blanks(
         account_svc="", dest_svc="CT-MyApi", bot_svc="CT-MyBot",
     )
-    s = _stacks_from_v2(cfg)[0]
+    s = _stacks_from_config(cfg)[0]
     assert s.primary_api_service == "CT-MyApi"
     assert s.primary_bot_service == "CT-MyBot"
     # Listener falls back to derive-from-account-name.
@@ -82,7 +82,7 @@ def test_only_destination_blank_uses_derived_api():
     cfg = _cfg_with_blanks(
         account_svc="CT-Listener-acc_a", dest_svc="", bot_svc="CT-MyBot",
     )
-    s = _stacks_from_v2(cfg)[0]
+    s = _stacks_from_config(cfg)[0]
     # API falls back to derive-from-dest-name.
     assert s.primary_api_service == _derive_service_names("X")[0]
     assert s.primary_bot_service == "CT-MyBot"
@@ -93,7 +93,7 @@ def test_only_bot_blank_uses_derived_bot():
     cfg = _cfg_with_blanks(
         account_svc="CT-Listener-acc_a", dest_svc="CT-MyApi", bot_svc="",
     )
-    s = _stacks_from_v2(cfg)[0]
+    s = _stacks_from_config(cfg)[0]
     assert s.primary_api_service == "CT-MyApi"
     # Bot falls back to derive-from-bot-name.
     assert s.primary_bot_service == _derive_service_names("B")[1]
@@ -105,7 +105,7 @@ def test_all_explicit_passes_through():
         account_svc="CT-Listener-acc_a",
         dest_svc="CT-MyApi", bot_svc="CT-MyBot",
     )
-    s = _stacks_from_v2(cfg)[0]
+    s = _stacks_from_config(cfg)[0]
     assert s.primary_api_service == "CT-MyApi"
     assert s.primary_bot_service == "CT-MyBot"
     assert s.primary_listener_service == "CT-Listener-acc_a"

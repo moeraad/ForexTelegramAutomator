@@ -135,7 +135,7 @@ class _IntroPage(QWizardPage):
         layout.addStretch()
 
     def _populate_channels(self, stack) -> None:
-        """Discover channels routing to this stack's destination from v2 config.
+        """Discover channels routing to this stack's destination from config.
 
         Behaviour:
           - 0 channels found → hide the picker; fall back to legacy
@@ -147,8 +147,8 @@ class _IntroPage(QWizardPage):
         self._channel.clear()
         candidates: list[tuple[str, int]] = []  # (label, chat_id)
         try:
-            from src import config_v2
-            cfg = config_v2.load_v2(config_v2.config_path())
+            from src import app_config
+            cfg = app_config.load_app_config(app_config.config_path())
             if cfg is not None:
                 dest = next(
                     (d for d in cfg.destinations if d.name == stack.name),
@@ -177,8 +177,8 @@ class _IntroPage(QWizardPage):
         from src import db_settings
         wiz: "ProfileGeneratorWizard" = self.wizard()  # type: ignore[assignment]
         self._populate_channels(wiz.stack)
-        prov = (db_settings.get_str(wiz.stack.db_path, "ai_provider", "anthropic")
-                or "anthropic").lower()
+        prov = (db_settings.get_str(wiz.stack.db_path, "ai_provider", "openai")
+                or "openai").lower()
         classifier_model = (
             "gpt-5-mini" if prov == "openai" else "claude-haiku-4-5-20251001"
         )

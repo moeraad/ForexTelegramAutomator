@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import pytest
 
-from src import config_v2
-from src.config_v2 import (
-    Account, Bot, BotBinding, Channel, ConfigV2, Destination, Profile, Route,
+from src import app_config
+from src.app_config import (
+    Account, Bot, BotBinding, Channel, AppConfig, Destination, Profile, Route,
 )
 
 
-def _full_cfg() -> ConfigV2:
-    return ConfigV2(
+def _full_cfg() -> AppConfig:
+    return AppConfig(
         accounts=(Account(id="a1", name="A", phone="", session_path="",
                           service_name="s_a"),),
         profiles=(Profile(id="p1", name="P", path="/p.json"),),
@@ -35,10 +35,10 @@ def _full_cfg() -> ConfigV2:
 def test_channel_removed_cascades_routes_and_bindings():
     cfg = _full_cfg()
     # Add a channel-scoped binding so we can verify it gets dropped.
-    cfg = config_v2.with_binding_added(
+    cfg = app_config.with_binding_added(
         cfg, bot_id="b1", scope="channel", channel_id="c1",
     )
-    new_cfg = config_v2.with_channel_removed(cfg, "c1")
+    new_cfg = app_config.with_channel_removed(cfg, "c1")
     assert new_cfg.channels == ()
     assert new_cfg.routes == ()
     assert all(b.channel_id != "c1" for b in new_cfg.bot_bindings)
@@ -46,7 +46,7 @@ def test_channel_removed_cascades_routes_and_bindings():
 
 def test_account_removed_cascades_channels():
     cfg = _full_cfg()
-    new_cfg = config_v2.with_account_removed(cfg, "a1")
+    new_cfg = app_config.with_account_removed(cfg, "a1")
     assert new_cfg.accounts == ()
     assert new_cfg.channels == ()  # cascaded
     assert new_cfg.routes == ()  # cascaded via channel
@@ -54,7 +54,7 @@ def test_account_removed_cascades_channels():
 
 def test_destination_removed_cascades_routes_and_bindings():
     cfg = _full_cfg()
-    new_cfg = config_v2.with_destination_removed(cfg, "d1")
+    new_cfg = app_config.with_destination_removed(cfg, "d1")
     assert new_cfg.destinations == ()
     assert new_cfg.routes == ()
     assert all(
@@ -64,7 +64,7 @@ def test_destination_removed_cascades_routes_and_bindings():
 
 def test_bot_removed_cascades_bindings():
     cfg = _full_cfg()
-    new_cfg = config_v2.with_bot_removed(cfg, "b1")
+    new_cfg = app_config.with_bot_removed(cfg, "b1")
     assert new_cfg.bots == ()
     assert new_cfg.bot_bindings == ()
 
@@ -72,25 +72,25 @@ def test_bot_removed_cascades_bindings():
 def test_profile_remove_refuses_when_channel_references_it():
     cfg = _full_cfg()
     with pytest.raises(ValueError, match="still used by channel"):
-        config_v2.with_profile_removed(cfg, "p1")
+        app_config.with_profile_removed(cfg, "p1")
 
 
 def test_profile_remove_works_when_unreferenced():
     cfg = _full_cfg()
     # Drop the channel first so the profile is orphan.
-    cfg = config_v2.with_channel_removed(cfg, "c1")
-    new_cfg = config_v2.with_profile_removed(cfg, "p1")
+    cfg = app_config.with_channel_removed(cfg, "c1")
+    new_cfg = app_config.with_profile_removed(cfg, "p1")
     assert new_cfg.profiles == ()
 
 
 def test_remove_unknown_id_raises():
     cfg = _full_cfg()
     for fn in (
-        config_v2.with_account_removed,
-        config_v2.with_profile_removed,
-        config_v2.with_channel_removed,
-        config_v2.with_destination_removed,
-        config_v2.with_bot_removed,
+        app_config.with_account_removed,
+        app_config.with_profile_removed,
+        app_config.with_channel_removed,
+        app_config.with_destination_removed,
+        app_config.with_bot_removed,
     ):
         with pytest.raises(ValueError):
             fn(cfg, "nope")

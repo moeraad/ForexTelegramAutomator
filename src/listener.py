@@ -84,10 +84,10 @@ class _ApiDispatchTarget:
 
 
 def _resolve_api_dispatch_target() -> _ApiDispatchTarget | None:
-    """Look up the API URL, channel_id, and auth token from v2 config + settings.
+    """Look up the API URL, channel_id, and auth token from config + settings.
 
     Returns None when:
-      - v2 config absent (fresh install pre-migration) — listener should
+      - config absent (fresh install pre-migration) — listener should
         fall back to calling process_message directly (legacy path)
       - No Destination matches this listener's DB_PATH
       - Destination has 0 or >1 enabled Routes (ambiguous in current scope)
@@ -96,12 +96,12 @@ def _resolve_api_dispatch_target() -> _ApiDispatchTarget | None:
     orchestrator call.
     """
     from pathlib import Path as _Path
-    from src import config_v2
+    from src import app_config
 
-    cfg_path = config_v2.config_path()
-    if not config_v2.is_v2(cfg_path):
+    cfg_path = app_config.config_path()
+    if not app_config.has_app_config(cfg_path):
         return None
-    cfg = config_v2.load_v2(cfg_path)
+    cfg = app_config.load_app_config(cfg_path)
     if cfg is None:
         return None
     target_db = _Path(config.DB_PATH).resolve()
@@ -406,12 +406,16 @@ async def _collect_missed(client, chat_id: int, min_id: int) -> list[MissedMessa
 async def main() -> None:
     # Provider guard: fail fast on missing API key before Telethon auth
     # so the user doesn't burn session credentials on a broken config.
-    if config.AI_PROVIDER == "openai":
+    # An unset provider means OpenAI (current_provider's default); an
+    # explicit unknown value is still rejected.
+    from src.llm_provider import current_provider
+    provider = current_provider()
+    if provider == "openai":
         if not config.OPENAI_API_KEY:
             raise SystemExit(
                 "OPENAI_API_KEY must be set when AI_PROVIDER=openai."
             )
-    elif config.AI_PROVIDER == "anthropic":
+    elif provider == "anthropic":
         if not config.ANTHROPIC_API_KEY:
             raise SystemExit(
                 "ANTHROPIC_API_KEY must be set when AI_PROVIDER=anthropic."
@@ -465,7 +469,7 @@ async def main() -> None:
         log.info("ai triage enabled: model=%s", triage_model)
     ai_log_path = LOGS_DIR / "ai_calls.jsonl"
 
-    # Step 4 of multi-channel plan: when the v2 config tells us where to
+    # Step 4 of multi-channel plan: when the config tells us where to
     # POST, route messages through the API instead of running the
     # orchestrator in-process. Falls back to the legacy in-process path
     # when v2 isn't configured (fresh install pre-migration).
@@ -477,39 +481,42 @@ async def main() -> None:
             "on" if dispatch_target.token else "off",
         )
     else:
-        log.info("listener dispatch in-process (legacy: no v2 routing config)")
+        log.info("listener dispatch in-process (legacy: no routing config)")
 
-    # Session is persisted in the DB as the DPAPI-encrypted tg_session_blob
-    # written by the setup wizard. Loading it as a StringSession lets the
-    # listener restart without re-prompting for the Telegram login code.
+    # The Telegram login (api_id, api_hash, StringSession) lives in the
+    # control store, keyed by the account whose channel routes to this
+    # destination. Loading it as a StringSession lets the listener restart
+    # without re-prompting for the Telegram login code.
     #
-    # Wait-instead-of-crash: on a fresh stack install the operator launches
-    # the services BEFORE running the Telegram wizard. Raising here would
-    # exit the process inside NSSM's AppThrottle window, NSSM would mark the
-    # service SERVICE_PAUSED, and the next `nssm start` would surface
-    # "Unexpected status SERVICE_PAUSED in response to START control."
-    # Polling keeps the process alive and stable; it picks up the session
-    # the moment the wizard writes it.
-    from src import db_settings
-    session_blob = db_settings.get_str(Path(config.DB_PATH), "tg_session_blob", "")
-    if not session_blob:
+    # Wait-instead-of-crash: on a fresh install the operator launches the
+    # services BEFORE finishing Add Account / the setup wizard. Raising
+    # here would exit the process inside NSSM's AppThrottle window, NSSM
+    # would mark the service SERVICE_PAUSED, and the next `nssm start`
+    # would surface "Unexpected status SERVICE_PAUSED in response to START
+    # control." Polling keeps the process alive and stable; it picks up
+    # the login the moment it is stored.
+    from src.gui.services.account_credentials import (
+        load_credentials_for_destination_db,
+    )
+    creds = load_credentials_for_destination_db(Path(config.DB_PATH))
+    if creds is None:
         log.warning(
-            "tg_session_blob is empty — waiting for the setup wizard to "
-            "persist a Telegram session (polling every 10s). Open the GUI "
-            "and run the Telegram wizard to proceed."
+            "no Telegram login stored for the account routed to %s — "
+            "waiting (polling every 10s). Open the GUI and finish Add "
+            "Account or the setup wizard to proceed.", config.DB_PATH,
         )
-        while not session_blob:
+        while creds is None:
             await asyncio.sleep(10)
-            session_blob = db_settings.get_str(Path(config.DB_PATH), "tg_session_blob", "")
-        log.info("tg_session_blob detected — continuing listener startup")
+            creds = load_credentials_for_destination_db(Path(config.DB_PATH))
+        log.info("Telegram login detected — continuing listener startup")
 
     # connection_retries=-1 tells Telethon to retry forever instead of bailing
     # after the default 5 attempts (which surfaced as ConnectionError and crashed
     # the listener). auto_reconnect handles transient drops without re-auth.
     client = TelegramClient(
-        StringSession(session_blob),
-        config.TG_API_ID,
-        config.TG_API_HASH,
+        StringSession(creds.session_blob),
+        creds.api_id,
+        creds.api_hash,
         connection_retries=-1,
         retry_delay=5,
         auto_reconnect=True,
@@ -518,7 +525,7 @@ async def main() -> None:
     await client.connect()
     if not await client.is_user_authorized():
         raise RuntimeError(
-            "Telegram session in tg_session_blob is no longer authorized "
+            "The stored Telegram session is no longer authorized "
             "(probably revoked from another device or expired). Re-run the "
             "setup wizard to log in again."
         )

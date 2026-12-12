@@ -367,9 +367,9 @@ _CHANNEL_NAME_CACHE: dict[str, str] = {}
 def _channel_display_name(channel_id: str) -> str:
     """v2 Channel.id → display name, cached per process.
 
-    Resolves via ``config_v2.load_v2()`` once per (id, cache miss).
+    Resolves via ``app_config.load_app_config()`` once per (id, cache miss).
     Fall-through to the raw id keeps non-v2 / orphan-id rows readable.
-    The cache is process-global because v2 config changes infrequently
+    The cache is process-global because config changes infrequently
     and a stale name is preferable to a per-row file read.
     """
     if not channel_id:
@@ -378,8 +378,8 @@ def _channel_display_name(channel_id: str) -> str:
     if cached is not None:
         return cached
     try:
-        from src import config_v2
-        cfg = config_v2.load_v2(config_v2.config_path())
+        from src import app_config
+        cfg = app_config.load_app_config(app_config.config_path())
         if cfg is not None:
             ch = cfg.channel(channel_id)
             name = ch.name if ch is not None else channel_id
@@ -503,7 +503,7 @@ class ActionsModel(QAbstractTableModel):
                 glyph = _STATUS_DOT.get(row.status, "·")
                 return f"{glyph}  {row.status}"
             if col == COL_CHANNEL:
-                # Resolve the v2 Channel.name from id when v2 cfg is
+                # Resolve the v2 Channel.name from id when config is
                 # loadable; fall back to the raw id, then "—" for legacy.
                 if not row.source_channel_id:
                     return "—"

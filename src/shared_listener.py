@@ -36,37 +36,37 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
-from src import config, config_v2
-from src.config_v2 import Account, Channel, ConfigV2
+from src import config, app_config
+from src.app_config import Account, Channel, AppConfig
 from src.logging_setup import configure_logging
 
 log = configure_logging("shared_listener")
 
 
-def _resolve_v2_or_none() -> ConfigV2 | None:
-    """Load the v2 config if present; return None if absent / unreadable.
+def _resolve_config_or_none() -> AppConfig | None:
+    """Load the config if present; return None if absent / unreadable.
 
     A None return is a signal to delegate to the legacy single-stack
     listener — the right behavior on fresh installs that haven't been
     through the GUI's auto-migration yet.
     """
-    cfg_path = config_v2.config_path()
-    if not config_v2.is_v2(cfg_path):
+    cfg_path = app_config.config_path()
+    if not app_config.has_app_config(cfg_path):
         return None
     try:
-        return config_v2.load_v2(cfg_path)
+        return app_config.load_app_config(cfg_path)
     except Exception:  # noqa: BLE001 — fall back to legacy on any read failure
-        log.exception("v2 config read failed; delegating to legacy listener")
+        log.exception("Config read failed; delegating to legacy listener")
         return None
 
 
 def _validate_current_scope(
-    cfg: ConfigV2, account_id: str | None = None,
+    cfg: AppConfig, account_id: str | None = None,
 ) -> tuple[Account, tuple[Channel, ...]]:
     """Pick THE account this listener process binds to + its enabled channels.
 
     Step 13: this process serves ONE Telegram user account. When the
-    v2 config has multiple accounts, ``account_id`` selects which one
+    config has multiple accounts, ``account_id`` selects which one
     (passed via ``--account-id`` on the command line). When ``account_id``
     is None AND the config has exactly one account, that's the one
     (single-account back-compat — preserves the Step 5 behavior so
@@ -80,9 +80,8 @@ def _validate_current_scope(
     """
     if not cfg.accounts:
         raise SystemExit(
-            "shared_listener: v2 config has no accounts. "
-            "Run the GUI setup wizard or run the v1→v2 migration "
-            "(triggered by opening the GUI on an existing stack)."
+            "shared_listener: config has no accounts. "
+            "Run the GUI setup wizard, or add an Account on the Config screen."
         )
 
     if account_id:
@@ -91,7 +90,7 @@ def _validate_current_scope(
             known = ", ".join(a.id for a in cfg.accounts)
             raise SystemExit(
                 f"shared_listener: --account-id {account_id!r} not found "
-                f"in v2 config. Known account ids: {known}"
+                f"in config. Known account ids: {known}"
             )
     elif len(cfg.accounts) == 1:
         # Single-account back-compat (Step 5 behavior): no --account-id
@@ -100,7 +99,7 @@ def _validate_current_scope(
     else:
         names = ", ".join(a.id for a in cfg.accounts)
         raise SystemExit(
-            f"shared_listener: v2 config has {len(cfg.accounts)} accounts "
+            f"shared_listener: config has {len(cfg.accounts)} accounts "
             f"({names}). With multiple accounts you MUST pass "
             "--account-id <id> on the command line (Step 13 of multi-channel "
             "plan: one listener service per Account). The bootstrap install "
@@ -116,7 +115,7 @@ def _validate_current_scope(
 
 
 def _resolve_dispatch_for_channel(
-    channel: Channel, cfg: ConfigV2,
+    channel: Channel, cfg: AppConfig,
 ) -> "list[tuple[Path, object]]":
     """Resolve all (destination_db_path, _ApiDispatchTarget) tuples for a Channel.
 
@@ -163,7 +162,7 @@ def _resolve_dispatch_for_channel(
 
 
 def _build_target_for_destination(
-    *, channel: Channel, route, destination_id: str, cfg: ConfigV2,
+    *, channel: Channel, route, destination_id: str, cfg: AppConfig,
 ) -> "tuple[Path, object] | None":
     """Construct one (dest_db_path, _ApiDispatchTarget) tuple.
 
@@ -199,7 +198,7 @@ def _build_target_for_destination(
 
 
 def _resolve_one_dispatch_for_channel(
-    channel: Channel, cfg: ConfigV2,
+    channel: Channel, cfg: AppConfig,
 ) -> "tuple[Path, object] | None":
     """Single-target convenience for back-compat callers (Step-6 tests).
 
@@ -255,33 +254,7 @@ def _read_destination_listener_token(db_path: Path) -> str:
             or "").strip()
 
 
-def _read_session_from_account_file(account: Account) -> str:
-    """Read a per-account StringSession blob from ``account.session_path``.
 
-    "Add Account" dialog writes the blob to a text file at
-    ``%APPDATA%/CopyTrades/accounts/<account_id>.session.txt`` so the
-    operator can fully auth an Account before wiring it to any
-    destination. This helper reads that file as a fallback when the
-    destination DB has no ``tg_session_blob`` yet.
-
-    Returns "" on any failure (path empty, file missing, IO error) —
-    the caller treats empty the same as "no session" and falls through
-    to its polling loop, so a bad fallback never wedges startup.
-    """
-    if not account.session_path:
-        return ""
-    try:
-        from pathlib import Path as _Path
-        p = _Path(account.session_path)
-        if not p.exists() or not p.is_file():
-            return ""
-        return p.read_text(encoding="utf-8").strip()
-    except Exception:
-        log.exception(
-            "failed to read per-account session file %s; ignoring",
-            account.session_path,
-        )
-        return ""
 
 
 async def _telegram_heartbeat_loop_multi(client, dest_dbs: set[Path]) -> None:
@@ -321,7 +294,7 @@ async def _telegram_heartbeat_loop_multi(client, dest_dbs: set[Path]) -> None:
 async def _run_multi_channel(
     account: Account,
     channels: "tuple[Channel, ...]",
-    cfg: ConfigV2,
+    cfg: AppConfig,
 ) -> None:
     """Real multi-channel Telethon runner (Step 6).
 
@@ -380,59 +353,29 @@ async def _run_multi_channel(
             "every channel was skipped during target resolution."
         )
 
-    # ---- 2. Load session_blob -------------------------------------------
-    # Multi-channel under one account shares one Telethon session. The
-    # session_blob lives in the destination DB (the v1→v2 migration left
-    # it there). Convention: read from the FIRST channel's FIRST
-    # destination DB. If the operator runs the wizard against a
-    # different destination, it writes session_blob to THAT DB — they
-    # need to keep them in sync OR always launch the wizard against
-    # the destination the listener reads.
-    first_chat_id = next(iter(targets))
-    _, first_routes = targets[first_chat_id]
-    first_dest_db = first_routes[0][0]
-    session_blob = db_settings.get_str(first_dest_db, "tg_session_blob", "")
-    if not session_blob:
-        # "Add Account" dialog flow: when the operator authed Telethon via
-        # the GUI's standalone Add-Account dialog (before wiring a channel
-        # to any destination), the session blob was written to a per-account
-        # file at account.session_path. Read that as a fallback; mirror it
-        # into the destination DB so subsequent starts use the fast path.
-        session_blob = _read_session_from_account_file(account)
-        if session_blob:
-            log.info(
-                "tg_session_blob empty in %s — falling back to per-account "
-                "file %s; mirroring into the destination DB",
-                first_dest_db, account.session_path,
-            )
-            try:
-                db_settings.set_str(
-                    first_dest_db, "tg_session_blob", session_blob,
-                )
-            except Exception:
-                log.exception(
-                    "failed to mirror per-account session into %s; "
-                    "next start will read the file again",
-                    first_dest_db,
-                )
-    if not session_blob:
+    # ---- 2. Load the account's Telegram login ---------------------------
+    # One Telethon session per account, shared by all its channels. The
+    # login (api_id, api_hash, StringSession) lives in the control store,
+    # keyed by account id. Poll rather than crash when it isn't there yet
+    # (services started before Add Account finished).
+    from src.gui.services.account_credentials import load_account_credentials
+    creds = load_account_credentials(cfg, account)
+    if creds is None:
         log.warning(
-            "tg_session_blob empty in %s and no per-account session "
-            "fallback found — waiting for the setup wizard or Add-Account "
-            "completion. Polling every 10s.", first_dest_db,
+            "no Telegram login stored for account %s — waiting for Add "
+            "Account / the setup wizard to complete. Polling every 10s.",
+            account.id,
         )
-        while not session_blob:
+        while creds is None:
             await asyncio.sleep(10)
-            session_blob = db_settings.get_str(first_dest_db, "tg_session_blob", "")
-            if not session_blob:
-                session_blob = _read_session_from_account_file(account)
-        log.info("tg_session_blob detected — continuing startup")
+            creds = load_account_credentials(cfg, account)
+        log.info("Telegram login detected — continuing startup")
 
     # ---- 3. Connect Telethon --------------------------------------------
     client = TelegramClient(
-        StringSession(session_blob),
-        config.TG_API_ID,
-        config.TG_API_HASH,
+        StringSession(creds.session_blob),
+        creds.api_id,
+        creds.api_hash,
         connection_retries=-1,
         retry_delay=5,
         auto_reconnect=True,
@@ -441,7 +384,7 @@ async def _run_multi_channel(
     await client.connect()
     if not await client.is_user_authorized():
         raise RuntimeError(
-            "Telegram session in tg_session_blob is no longer authorized "
+            "The stored Telegram session is no longer authorized "
             "(probably revoked from another device or expired). Re-run the "
             "setup wizard to log in again."
         )
@@ -740,7 +683,7 @@ def _parse_account_id_arg(argv: list[str]) -> str | None:
     Step 13: each NSSM listener service is registered with a specific
     --account-id so its process binds to one Telegram user account.
     Single-account back-compat: when argv has no --account-id and the
-    v2 config has exactly one account, that one is picked automatically
+    config has exactly one account, that one is picked automatically
     (Step 5 behavior).
     """
     try:
@@ -756,19 +699,19 @@ async def main() -> None:
     """v2-aware listener entry point.
 
     Behavior:
-      - v2 config absent / empty → run the legacy single-stack listener
+      - config absent / empty → run the legacy single-stack listener
         (preserves fresh-install / pre-migration UX).
-      - v2 config present and ``--account-id`` matches an account →
+      - config present and ``--account-id`` matches an account →
         run that account's channels (Step 13).
-      - v2 config present with exactly 1 account and no --account-id →
+      - config present with exactly 1 account and no --account-id →
         run that account (Step 5 single-account back-compat).
-      - v2 config present with N>1 accounts and no --account-id →
+      - config present with N>1 accounts and no --account-id →
         SystemExit with a clear pointer to Step 13.
     """
     import sys
-    cfg = _resolve_v2_or_none()
+    cfg = _resolve_config_or_none()
     if cfg is None:
-        log.info("v2 config absent — running legacy single-stack listener")
+        log.info("Config absent — running legacy single-stack listener")
         await _run_legacy_single_account()
         return
 
@@ -800,72 +743,7 @@ async def main() -> None:
     # supervisor) that the multi-channel runner doesn't replicate yet.
     # When the multi-channel runner reaches feature parity, this branch
     # collapses into _run_multi_channel(account, channels, cfg).
-    # Audit-fix: mirror sidecar creds → dest DB BEFORE delegating, so the
-    # legacy listener.main() finds tg_session_blob/api_id/hash on its
-    # first read. Without this, accounts created via the v2 Add Account
-    # dialog would have the legacy listener poll forever (it only reads
-    # from config.DB_PATH, not the sidecar files).
-    _mirror_sidecar_to_dest_db_if_needed(account, channels, cfg)
     await _run_legacy_single_account()
-
-
-def _mirror_sidecar_to_dest_db_if_needed(
-    account: Account, channels: "tuple[Channel, ...]", cfg: ConfigV2,
-) -> None:
-    """One-shot mirror of sidecar Telethon creds into the dest DB.
-
-    The legacy ``listener.main()`` reads ``tg_session_blob`` /
-    ``tg_api_id`` / ``tg_api_hash`` from ``config.DB_PATH`` (the
-    destination's DB). For accounts authed via the v2 Add Account
-    dialog the dest DB is empty — creds live in
-    ``%APPDATA%/CopyTrades/accounts/<acc>.creds.json`` +
-    ``.session.txt``. Mirror them here so delegation works.
-
-    No-op when the dest DB already has the keys (the fast path).
-    """
-    try:
-        from src import db_settings
-        # The legacy listener uses config.DB_PATH. Resolve the same way
-        # _resolve_dispatch_for_channel would for this channel — first
-        # destination it routes to.
-        first_route = next(
-            (r for r in cfg.routes_for_channel(channels[0].id) if r.enabled),
-            None,
-        )
-        if first_route is None:
-            return
-        dest = cfg.destination(first_route.destination_id)
-        if dest is None or not dest.db_path:
-            return
-        db_path = Path(dest.db_path)
-        if not db_path.exists():
-            return
-        # Already populated? Skip.
-        if db_settings.get_str(db_path, "tg_session_blob", ""):
-            return
-
-        from src.gui.services.account_credentials import (
-            load_account_credentials,
-        )
-        creds = load_account_credentials(cfg, account)
-        if creds is None:
-            return
-        db_settings.set_str(db_path, "tg_api_id", str(creds.api_id))
-        db_settings.set_str(db_path, "tg_api_hash", creds.api_hash)
-        db_settings.set_str(db_path, "tg_session_blob", creds.session_blob)
-        log.info(
-            "mirrored sidecar Telethon creds for account %s into %s",
-            account.id, db_path,
-        )
-    except Exception:
-        # Never block the delegate path on mirror failure — the listener
-        # will fall back to its own polling loop and surface the issue
-        # via its log.
-        log.exception(
-            "sidecar→DB mirror failed for account %s; legacy listener "
-            "will poll for tg_session_blob",
-            account.id,
-        )
 
 
 if __name__ == "__main__":

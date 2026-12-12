@@ -22,11 +22,11 @@ from pathlib import Path
 
 import pytest
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Channel,
-    ConfigV2,
+    AppConfig,
 )
 from src.shared_listener import (
     _parse_account_id_arg,
@@ -52,10 +52,10 @@ def _channel(
     )
 
 
-def _write_cfg(appdata: Path, cfg: ConfigV2) -> Path:
+def _write_cfg(appdata: Path, cfg: AppConfig) -> Path:
     path = appdata / "CopyTrades" / "stacks_config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(cfg, path)
+    app_config.save_app_config(cfg, path)
     return path
 
 
@@ -94,7 +94,7 @@ def test_parse_account_id_returns_none_when_value_blank():
 
 
 def test_validate_picks_specified_account_from_multi():
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(_account("a1"), _account("a2")),
         channels=(
             _channel("ch_a1_1", "a1"),
@@ -109,7 +109,7 @@ def test_validate_picks_specified_account_from_multi():
 
 def test_validate_single_account_works_without_account_id():
     """Step 5 back-compat: no --account-id needed when only one account."""
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(_account(),),
         channels=(_channel("ch_a", "acc_primary"),),
     )
@@ -119,7 +119,7 @@ def test_validate_single_account_works_without_account_id():
 
 def test_validate_picks_account_with_no_channels_exits():
     """Even with --account-id, an account with zero enabled channels exits."""
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(_account("a1"), _account("a2")),
         channels=(_channel("ch_only", "a1"),),
     )
@@ -129,7 +129,7 @@ def test_validate_picks_account_with_no_channels_exits():
 
 
 def test_validate_filters_disabled_channels():
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(_account("a1"), _account("a2")),
         channels=(
             _channel("ch_a1_1", "a1"),
@@ -149,7 +149,7 @@ def test_main_with_account_id_runs_only_that_account(
 ):
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(
+    _write_cfg(appdata, AppConfig(
         accounts=(_account("a1"), _account("a2")),
         channels=(_channel("ch_a1", "a1"),),
     ))
@@ -168,7 +168,7 @@ def test_main_with_account_id_runs_only_that_account(
 def test_main_with_unknown_account_id_exits(monkeypatch, tmp_path: Path):
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(
+    _write_cfg(appdata, AppConfig(
         accounts=(_account("a1"),),
         channels=(_channel("ch_a1", "a1"),),
     ))
@@ -183,7 +183,7 @@ def test_main_single_account_works_without_account_id_arg(
     """Step 5 back-compat: single-account installs don't need --account-id."""
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(
+    _write_cfg(appdata, AppConfig(
         accounts=(_account(),),
         channels=(_channel("ch_a", "acc_primary"),),
     ))

@@ -21,7 +21,7 @@ Operator workflows enabled by this view:
   - "I want a paranoid bot watching just the live destination's leg of a mirror"
     → Add Binding, scope=route, route_id=<live leg>.
 
-All mutations go through pure transforms in ``config_v2`` so they're
+All mutations go through pure transforms in ``app_config`` so they're
 testable without Qt and easy to reason about.
 """
 from __future__ import annotations
@@ -44,8 +44,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src import config_v2
-from src.config_v2 import ConfigV2
+from src import app_config
+from src.app_config import AppConfig
 from src.gui.services.stack_registry import Stack
 from src.gui.theme import current_palette
 
@@ -59,7 +59,7 @@ class BotBindingsView(QWidget):
     def __init__(self, stack: Stack) -> None:
         super().__init__()
         self._stack = stack
-        self._cfg: ConfigV2 | None = None
+        self._cfg: AppConfig | None = None
         self._build_ui()
         self.refresh()
 
@@ -137,20 +137,20 @@ class BotBindingsView(QWidget):
     # ---- Data loading -----------------------------------------------------
 
     def refresh(self) -> None:
-        cfg_path = config_v2.config_path()
+        cfg_path = app_config.config_path()
         cfg = None
-        if config_v2.is_v2(cfg_path):
+        if app_config.has_app_config(cfg_path):
             try:
-                cfg = config_v2.load_v2(cfg_path)
+                cfg = app_config.load_app_config(cfg_path)
             except Exception as e:  # noqa: BLE001
                 self._summary.setText(
                     f"<span style='color:#ef5350;'>"
-                    f"Failed to load v2 config: {e}</span>"
+                    f"Failed to load config: {e}</span>"
                 )
         if cfg is None:
             self._cfg = None
             self._summary.setText(
-                "<span style='color:#ff9800;'>No v2 config found at "
+                "<span style='color:#ff9800;'>No config found at "
                 f"{cfg_path}. Open Settings to migrate.</span>"
             )
             self._warnings.setText("")
@@ -167,7 +167,7 @@ class BotBindingsView(QWidget):
         self._render_tree(cfg)
         self._render_warnings(cfg)
 
-    def _render_tree(self, cfg: ConfigV2) -> None:
+    def _render_tree(self, cfg: AppConfig) -> None:
         self._tree.clear()
         # One top-level row per bot. Bots with no bindings show a child
         # placeholder so the operator can spot them.
@@ -219,8 +219,8 @@ class BotBindingsView(QWidget):
                 child.setData(0, Qt.ItemDataRole.UserRole, binding.id)
                 top.addChild(child)
 
-    def _render_warnings(self, cfg: ConfigV2) -> None:
-        overlaps = config_v2.detect_binding_overlaps(cfg)
+    def _render_warnings(self, cfg: AppConfig) -> None:
+        overlaps = app_config.detect_binding_overlaps(cfg)
         if not overlaps:
             self._warnings.setText(
                 "<span style='color:#26a69a;'>"
@@ -246,13 +246,13 @@ class BotBindingsView(QWidget):
         if self._cfg is None:
             QMessageBox.information(
                 self, "Add Binding",
-                "v2 config not loaded.",
+                "Config not loaded.",
             )
             return
         if not self._cfg.bots:
             QMessageBox.warning(
                 self, "Add Binding",
-                "No bots configured. Create a Bot in V2 Config first.",
+                "No bots configured. Create a Bot in Config first.",
             )
             return
         dlg = _AddBindingDialog(self._cfg, parent=self)
@@ -260,7 +260,7 @@ class BotBindingsView(QWidget):
             return
         try:
             new_cfg = dlg.apply(self._cfg)
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
             return
@@ -295,8 +295,8 @@ class BotBindingsView(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
         try:
-            new_cfg = config_v2.with_binding_removed(self._cfg, binding_id)
-            config_v2.save_v2(new_cfg)
+            new_cfg = app_config.with_binding_removed(self._cfg, binding_id)
+            app_config.save_app_config(new_cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
             return
@@ -309,7 +309,7 @@ class BotBindingsView(QWidget):
 class _AddBindingDialog(QDialog):
     """Pick a bot + scope; the right "target" combo is enabled based on scope."""
 
-    def __init__(self, cfg: ConfigV2, parent: QWidget | None = None) -> None:
+    def __init__(self, cfg: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._cfg = cfg
         self.setWindowTitle("Add Binding")
@@ -362,7 +362,7 @@ class _AddBindingDialog(QDialog):
         self._channel.setEnabled(scope == "channel")
         self._route.setEnabled(scope == "route")
 
-    def apply(self, cfg: ConfigV2) -> ConfigV2:
+    def apply(self, cfg: AppConfig) -> AppConfig:
         scope = self._scope.currentData()
         kwargs: dict = {}
         if scope == "destination":
@@ -371,6 +371,6 @@ class _AddBindingDialog(QDialog):
             kwargs["channel_id"] = self._channel.currentData()
         elif scope == "route":
             kwargs["route_id"] = self._route.currentData()
-        return config_v2.with_binding_added(
+        return app_config.with_binding_added(
             cfg, bot_id=self._bot.currentData(), scope=scope, **kwargs,
         )

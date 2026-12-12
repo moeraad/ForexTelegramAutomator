@@ -148,7 +148,7 @@ class _StackWorker(QThread):
 
         # Derive the spec for THIS destination only (not the whole config)
         # so the per-stack flow stays scoped. Falls back to the legacy
-        # 3-tuple call when v2 config isn't loadable (single-stack v1
+        # 3-tuple call when config isn't loadable (single-stack v1
         # installs that haven't been migrated yet).
         spec = self._derive_per_stack_spec()
         if not spec:
@@ -165,7 +165,7 @@ class _StackWorker(QThread):
             import json as _json
             import tempfile
             fd, spec_path = tempfile.mkstemp(
-                prefix="ct_v2_spec_stack_", suffix=".json", text=True,
+                prefix="ct_spec_stack_", suffix=".json", text=True,
             )
             try:
                 with open(fd, "w", encoding="utf-8") as f:
@@ -178,7 +178,7 @@ class _StackWorker(QThread):
                 raise
             from src.config import BASE_DIR
             ok = run_elevated_python(
-                "src.gui.helpers.bootstrap_v2_install",
+                "src.gui.helpers.bootstrap_config_install",
                 [spec_path, str(BASE_DIR)],
             )
 
@@ -192,26 +192,26 @@ class _StackWorker(QThread):
 
     def _derive_per_stack_spec(self) -> list[dict]:
         """Return the v2-spec entries for the destination this stack
-        represents. Empty when v2 config can't be loaded — caller falls
+        represents. Empty when config can't be loaded — caller falls
         back to the legacy 3-tuple helper."""
         try:
-            from src import config_v2
-            from src.gui.services.v2_service_spec import (
-                derive_v2_service_spec,
+            from src import app_config
+            from src.gui.services.service_spec import (
+                derive_service_spec,
             )
-            cfg_path = config_v2.config_path()
-            if not config_v2.is_v2(cfg_path):
+            cfg_path = app_config.config_path()
+            if not app_config.has_app_config(cfg_path):
                 return []
-            cfg = config_v2.load_v2(cfg_path)
+            cfg = app_config.load_app_config(cfg_path)
             if cfg is None:
                 return []
-            full = derive_v2_service_spec(cfg)
+            full = derive_service_spec(cfg)
             # Narrow to the services touching THIS stack — match by the
             # full service_names list (Phase 1's union of api+bots+accts).
             wanted = set(self.stack.service_names)
             return [e for e in full if e["service"] in wanted]
         except Exception:
-            log.exception("per-stack v2 spec derivation failed; falling back")
+            log.exception("per-stack spec derivation failed; falling back")
             return []
 
     def _service_args_ok(self, name: str) -> bool:
@@ -264,7 +264,7 @@ class BootstrapManager(QObject):
             self.all_completed.emit()
             return
         # Step 8: one-shot migration to remove legacy per-stack listener
-        # services after the v1→v2 config migration repointed each Stack's
+        # services after the v1→config migration repointed each Stack's
         for stack in self._stacks:
             worker = _StackWorker(stack, parent=self)
             worker.step_started.connect(self.step_started)
@@ -285,20 +285,20 @@ class BootstrapManager(QObject):
             self.all_completed.emit()
 
 
-def install_v2_services_all() -> tuple[bool, str]:
-    """Phase-3 v2 cleanup: register EVERY v2 service in one elevated pass.
+def install_all_services() -> tuple[bool, str]:
+    """Phase-3 v2 cleanup: register EVERY service in one elevated pass.
 
     Reads ``stacks_config.json``, derives the full N-service spec
     (1 API per Destination + 1 per Bot + 1 per Account), writes it to
     a temp JSON file, and ShellExecuteW's the elevated
-    ``bootstrap_v2_install`` helper.
+    ``bootstrap_config_install`` helper.
 
     Returns ``(ok, message)``. ``ok=False`` when:
-      - v2 config missing or unloadable
+      - config missing or unloadable
       - spec is empty (nothing to install)
       - elevation cancelled or helper returned non-zero
 
-    Caller (the Settings view's "Install ALL v2 services" button) uses
+    Caller (the Settings view's "Install ALL services" button) uses
     the ``message`` for the result dialog. Wins over the per-stack path
     in multi-bot / multi-account setups where the legacy 3-tuple
     install helper would silently miss extras.
@@ -306,24 +306,33 @@ def install_v2_services_all() -> tuple[bool, str]:
     import json as _json
     import tempfile
     from pathlib import Path as _Path
-    from src import config_v2
-    from src.gui.services.v2_service_spec import (
-        derive_v2_service_spec,
+    from src import app_config
+    from src.gui.services.service_spec import (
+        derive_service_spec,
     )
 
-    cfg_path = config_v2.config_path()
-    if not config_v2.is_v2(cfg_path):
+    cfg_path = app_config.config_path()
+    if not app_config.has_app_config(cfg_path):
         return False, (
-            "v2 config not found — open Settings → Add Channel to migrate."
+            "Config not found — open the Config screen and add an Account and a Channel."
         )
-    cfg = config_v2.load_v2(cfg_path)
+    cfg = app_config.load_app_config(cfg_path)
     if cfg is None:
-        return False, "v2 config could not be loaded."
+        return False, "Config could not be loaded."
 
-    spec = derive_v2_service_spec(cfg)
+    # A service reads its API port from its own database, so push the
+    # topology in first — otherwise an API can come up on the default
+    # port while the app and the EA look for it on the destination's.
+    try:
+        from src.config_db_sync import sync_config_to_destination_dbs
+        sync_config_to_destination_dbs(cfg)
+    except Exception:  # noqa: BLE001 — never block an install on this
+        log.exception("settings sync before install failed")
+
+    spec = derive_service_spec(cfg)
     if not spec:
         return False, (
-            "v2 config has no installable services. Add at least one "
+            "Config has no installable services. Add at least one "
             "Destination + a Channel routing through it first."
         )
 
@@ -332,7 +341,7 @@ def install_v2_services_all() -> tuple[bool, str]:
     # spec is tiny, and operator might want to inspect it after a
     # failure.
     fd, spec_path = tempfile.mkstemp(
-        prefix="ct_v2_spec_", suffix=".json", text=True,
+        prefix="ct_spec_", suffix=".json", text=True,
     )
     try:
         with open(fd, "w", encoding="utf-8") as f:
@@ -346,7 +355,7 @@ def install_v2_services_all() -> tuple[bool, str]:
 
     from src.config import BASE_DIR
     ok = run_elevated_python(
-        "src.gui.helpers.bootstrap_v2_install",
+        "src.gui.helpers.bootstrap_config_install",
         [spec_path, str(BASE_DIR)],
     )
     if not ok:
@@ -355,18 +364,18 @@ def install_v2_services_all() -> tuple[bool, str]:
             f"  {spec_path}\n\nYou can re-run with admin rights manually if needed."
         )
     return True, (
-        f"Registered {len(spec)} v2 service(s). Open Services.msc to confirm "
+        f"Registered {len(spec)} service(s). Open Services.msc to confirm "
         "or start them via Settings."
     )
 
 
-def install_v2_service_subset(entries: list[dict]) -> tuple[bool, str]:
-    """Install ONE or more named v2 services in a single elevated call.
+def install_service_subset(entries: list[dict]) -> tuple[bool, str]:
+    """Install ONE or more named services in a single elevated call.
 
     Caller provides the spec entries directly (typically derived from
-    ``derive_v2_service_spec`` and filtered down to the desired subset
+    ``derive_service_spec`` and filtered down to the desired subset
     — e.g. a single row clicked in the Services tab). Returns the same
-    ``(ok, message)`` shape as ``install_v2_services_all``.
+    ``(ok, message)`` shape as ``install_all_services``.
     """
     import json as _json
     import tempfile
@@ -375,7 +384,7 @@ def install_v2_service_subset(entries: list[dict]) -> tuple[bool, str]:
         return False, "no service entries supplied"
 
     fd, spec_path = tempfile.mkstemp(
-        prefix="ct_v2_spec_sub_", suffix=".json", text=True,
+        prefix="ct_spec_sub_", suffix=".json", text=True,
     )
     try:
         with open(fd, "w", encoding="utf-8") as f:
@@ -389,7 +398,7 @@ def install_v2_service_subset(entries: list[dict]) -> tuple[bool, str]:
 
     from src.config import BASE_DIR
     ok = run_elevated_python(
-        "src.gui.helpers.bootstrap_v2_install",
+        "src.gui.helpers.bootstrap_config_install",
         [spec_path, str(BASE_DIR)],
     )
     if not ok:

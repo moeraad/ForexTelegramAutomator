@@ -2,6 +2,8 @@
 
 What's included:
   - %APPDATA%/CopyTrades/stacks_config.json
+  - %APPDATA%/CopyTrades/control.db                     (topology + Telegram
+                                                         secrets, plain text)
   - %APPDATA%/CopyTrades/state.json
   - %APPDATA%/CopyTrades/<stack>/copytrades.db          (each stack)
   - %APPDATA%/CopyTrades/<stack>/copytrades.db-wal      (if present)
@@ -12,13 +14,13 @@ What's included:
 What's NOT included:
   - logs/system.log (noisy, rotating, not needed for state restore)
   - logs/ai_calls.jsonl (rebuildable from new runs)
-  - Per-machine DPAPI ciphertext only decrypts on the original
-    machine + account. The backup carries it as-is, so restore on
-    the same machine works fully; restore on a different machine
-    requires re-running the setup wizard.
+
+Secrets (Telegram login, bot token, AI keys) are stored as plain text, so
+the zip carries them readable and a restore works on any PC — and anyone
+who obtains the zip obtains those credentials.
 
 Restore semantics:
-  - Validates the zip has stacks_config.json before touching anything.
+  - Validates the zip has control.db before touching anything.
   - Writes to a temp directory first, atomically renames into place.
   - The app must be restarted for the new files to be picked up
     (services hold open DB handles).
@@ -81,10 +83,18 @@ def make_backup(target_dir: Path | None = None) -> BackupResult:
             zf.write(stacks_config, arcname="stacks_config.json")
         if state_file.exists():
             zf.write(state_file, arcname="state.json")
+        control_db = root / "control.db"
+        if control_db.exists():
+            zf.write(control_db, arcname="control.db")
 
         # Per-stack files.
         for stack_dir in sorted(root.iterdir()):
             if not stack_dir.is_dir() or stack_dir.name == "backups":
+                continue
+            if stack_dir.name == "channels":
+                # Channel profiles created in the app (not a stack).
+                for prof in sorted(stack_dir.glob("*.json")):
+                    zf.write(prof, arcname=f"channels/{prof.name}")
                 continue
             stack_count += 1
             for fname in ("copytrades.db", "copytrades.db-wal",
@@ -116,10 +126,10 @@ def restore_backup(zip_path: Path) -> RestoreResult:
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
             names = zf.namelist()
-            if "stacks_config.json" not in names:
+            if "control.db" not in names:
                 return RestoreResult(
                     success=False, stack_count=0,
-                    error="zip is missing stacks_config.json — not a valid CopyTrades backup",
+                    error="zip is missing control.db — not a valid CopyTrades backup",
                 )
     except zipfile.BadZipFile as e:
         return RestoreResult(success=False, stack_count=0,

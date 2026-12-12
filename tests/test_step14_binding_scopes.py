@@ -2,11 +2,11 @@
 
 Validates the full four-scope dispatcher + multi-destination tailer:
 
-  - ``ConfigV2.bindings_for_destination`` returns the union of global,
+  - ``AppConfig.bindings_for_destination`` returns the union of global,
     destination-matching, channel-routes-here, route-targets-here.
   - ``dispatch_notification`` further filters channel/route bindings by
     the event's actual ``source_channel_id`` / ``route_id``.
-  - ``ConfigV2.destinations_for_bot`` derives the dest set a bot must
+  - ``AppConfig.destinations_for_bot`` derives the dest set a bot must
     tail (global → all, destination → one, channel → its destinations
     via routes, route → that route's dest).
   - ``OutboxTailer(conns=[...])`` polls multiple DBs, delivers each row
@@ -22,14 +22,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import config_v2
+from src import app_config
 from src.bot_outbox_tailer import OutboxTailer
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -41,11 +41,11 @@ from src.notification_dispatcher import dispatch_notification
 # ---- Fixtures -------------------------------------------------------------
 
 
-def _two_dest_cfg(tmp_path: Path) -> tuple[ConfigV2, Path, Path]:
+def _two_dest_cfg(tmp_path: Path) -> tuple[AppConfig, Path, Path]:
     """ch_a → dest_x; ch_a → dest_y (mirror).  ch_b → dest_x only."""
     db_x = tmp_path / "dest_x.db"
     db_y = tmp_path / "dest_y.db"
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="a", name="A", phone="",
                           session_path="", service_name="CT-Listener-a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -125,7 +125,7 @@ def test_bindings_for_destination_excludes_channel_not_routing_here(tmp_path: Pa
     cfg, _, _ = _two_dest_cfg(tmp_path)
     extra_binding = BotBinding(id="bind_b_only", bot_id="bot_alert",
                                scope="channel", channel_id="ch_b")
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=cfg.accounts, profiles=cfg.profiles,
         channels=cfg.channels, destinations=cfg.destinations,
         bots=cfg.bots, routes=cfg.routes,
@@ -159,7 +159,7 @@ def test_bindings_for_destination_skips_disabled_routes(tmp_path: Path):
               halted=r.halted, sizing_multiplier=r.sizing_multiplier)
         for r in cfg.routes
     )
-    cfg2 = ConfigV2(
+    cfg2 = AppConfig(
         accounts=cfg.accounts, profiles=cfg.profiles,
         channels=cfg.channels, destinations=cfg.destinations,
         bots=cfg.bots, routes=new_routes,
@@ -232,7 +232,7 @@ def test_dispatch_writes_for_channel_binding_when_event_matches(
     """ch_a-scoped binding should fire when event.source_channel_id == ch_a."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     cfg, db_x, db_y = _two_dest_cfg(tmp_path)
-    config_v2.save_v2(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
+    app_config.save_app_config(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
     conn = _seed_dest_db(db_x)
     aid = _seed_action(conn)
 
@@ -257,7 +257,7 @@ def test_dispatch_skips_channel_binding_when_event_channel_differs(
     """ch_a-scoped binding must NOT fire for a ch_b event on dest_x."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     cfg, db_x, _ = _two_dest_cfg(tmp_path)
-    config_v2.save_v2(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
+    app_config.save_app_config(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
     conn = _seed_dest_db(db_x)
     aid = _seed_action(conn)
 
@@ -281,7 +281,7 @@ def test_dispatch_writes_for_route_binding_when_event_route_matches(
     """bind_route is scoped to r_ay; only fires on dest_y events with route_id=r_ay."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     cfg, _, db_y = _two_dest_cfg(tmp_path)
-    config_v2.save_v2(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
+    app_config.save_app_config(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
     conn = _seed_dest_db(db_y)
     aid = _seed_action(conn)
 
@@ -302,7 +302,7 @@ def test_dispatch_skips_route_binding_when_route_id_blank(
     """Event with no route_id (legacy / single-dest) can't match route-scoped binding."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     cfg, _, db_y = _two_dest_cfg(tmp_path)
-    config_v2.save_v2(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
+    app_config.save_app_config(cfg, tmp_path / "appdata" / "CopyTrades" / "stacks_config.json")
     conn = _seed_dest_db(db_y)
     aid = _seed_action(conn)
 

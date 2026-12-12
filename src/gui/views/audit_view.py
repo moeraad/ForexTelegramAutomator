@@ -36,7 +36,7 @@ from src.gui.services.audit_aggregator import (
     DestinationTrace,
     DmTrace,
     MessageTrace,
-    destinations_from_v2_config,
+    destinations_from_config,
     search_trace,
 )
 from src.gui.services.stack_registry import Stack
@@ -153,10 +153,10 @@ class AuditView(QWidget):
         tg_msg_id = tg_msg_id_raw if tg_msg_id_raw > 0 else None
         text_query = self._text_query.text().strip()
 
-        destinations = destinations_from_v2_config()
+        destinations = destinations_from_config()
         if not destinations:
             self._summary.setText(
-                "<span style='color:#ff9800;'>No v2 destinations configured "
+                "<span style='color:#ff9800;'>No destinations configured "
                 "yet — open Settings to migrate.</span>"
             )
             self._tree.clear()

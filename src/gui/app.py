@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -45,30 +44,29 @@ def _pick_stack(stacks: list[Stack], state: AppState, force_picker: bool) -> Sta
     return None
 
 
-def _ensure_empty_v2_config() -> None:
+def _ensure_empty_config() -> None:
     """Write an empty v2 ``stacks_config.json`` if no config exists.
 
-    Without this, V2 Config view sees "no v2 config found" and Add
+    Without this, Config view sees "no config found" and Add
     dialogs reject because ``self._cfg is None``. Seeding an empty
-    ``ConfigV2()`` (zero entities) lets the operator start adding
+    ``AppConfig()`` (zero entities) lets the operator start adding
     entities immediately — the file is real on disk and the first
-    save_v2 just appends to it.
+    save_app_config just appends to it.
     """
-    from src import config_v2
-    cfg_path = config_v2.config_path()
-    if cfg_path.exists():
-        return  # don't clobber an existing config (v1 or v2)
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(config_v2.ConfigV2(), cfg_path)
-    _log.info("seeded empty v2 config at %s", cfg_path)
+    from src import app_config
+    cfg_path = app_config.config_path()
+    # init_control_store never clobbers an existing config.
+    if app_config.init_control_store(cfg_path):
+        _log.info("seeded empty config in the control store beside %s",
+                  cfg_path)
 
 
-def _empty_stack_for_v2_setup() -> Stack:
+def _empty_stack_for_setup() -> Stack:
     """Construct a placeholder Stack so MainWindow can render before any
-    v2 entity has been configured.
+    config entity has been configured.
 
-    The operator clicked "Skip — use V2 Config" on the first-launch
-    wizard. We need MainWindow to open so they can use V2 Config's
+    The operator clicked "Skip — use Config" on the first-launch
+    wizard. We need MainWindow to open so they can use Config's
     Add Account / Profile / Destination / Bot / Channel dialogs. The
     placeholder Stack points at a throwaway in-APPDATA DB path that
     won't get queried (every per-destination view shows empty data
@@ -89,7 +87,7 @@ def _empty_stack_for_v2_setup() -> Stack:
         init_schema(conn)
         conn.close()
     return Stack(
-        name="(setup — use V2 Config)",
+        name="(setup — use Config)",
         profile_path=placeholder_dir / "profile.json",
         project_path=_Path.cwd(),
         db_path=placeholder_db,
@@ -104,19 +102,6 @@ def _empty_stack_for_v2_setup() -> Stack:
 def _ensure_db_ready(stack: Stack) -> None:
     target = stack.db_path
     target.parent.mkdir(parents=True, exist_ok=True)
-    candidates = [
-        stack.project_path / "copytrades.db",
-        target.parent.parent / f"{stack.name}.db",   # legacy: <APPDATA>/CopyTrades/<name>.db
-    ]
-    if not target.exists():
-        for legacy in candidates:
-            if legacy.exists() and legacy.resolve() != target.resolve():
-                try:
-                    shutil.copy2(legacy, target)
-                    _log.info("copied legacy DB %s -> %s", legacy, target)
-                    break
-                except OSError as e:
-                    _log.warning("legacy DB copy failed (%s): %s", legacy, e)
     from src import config, db
     config.DB_PATH = str(target)
     config.LOGS_DIR = target.parent / "logs"
@@ -124,76 +109,6 @@ def _ensure_db_ready(stack: Stack) -> None:
     config.invalidate_cache()
     with db.connect(str(target)) as conn:
         db.init_schema(conn)
-    _migrate_legacy_session_file(stack, target)
-    _migrate_legacy_channel_profile(stack)
-
-
-def _migrate_legacy_channel_profile(stack: Stack) -> Stack:
-    """Move a legacy <project>/channels/<name>.json profile into the
-    stack's APPDATA folder, then rewrite the registry entry to point at
-    the new location. No-op if the profile is already where it belongs.
-    """
-    from src.gui.services.stack_registry import _default_profile_path
-    from src.gui.services.stacks_config_io import (
-        StackEntry,
-        load_entries,
-        save_entries,
-    )
-
-    target = _default_profile_path(stack.name)
-    src_path = stack.profile_path
-    if src_path.resolve() == target.resolve():
-        return stack  # already migrated
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        if src_path.exists() and not target.exists():
-            shutil.copy2(src_path, target)
-            _log.info("migrated channel profile %s -> %s", src_path, target)
-    except OSError as e:
-        _log.warning("channel profile copy failed (%s): %s", src_path, e)
-        return stack
-    # Update the registry entry so the GUI uses the new path next launch.
-    entries = load_entries()
-    changed = False
-    for e in entries:
-        if e.name == stack.name and Path(e.profile_path) == src_path:
-            e_new = StackEntry(
-                name=e.name,
-                profile_path=str(target),
-                project_path=e.project_path,
-                db_path=e.db_path,
-                service_names=list(e.service_names),
-            )
-            entries[entries.index(e)] = e_new
-            changed = True
-            break
-    if changed:
-        save_entries(entries)
-    return stack
-
-
-def _migrate_legacy_session_file(stack: Stack, db_path: Path) -> None:
-    """If an old .session file exists, store its auth as a string in the DB."""
-    from src import db_settings
-    if db_settings.is_set(db_path, "tg_session_blob"):
-        return
-    appdata_root = db_path.parent.parent
-    candidates = [
-        appdata_root / "sessions" / f"{stack.name}.session",
-        stack.project_path / f"{stack.name}.session",
-        stack.project_path / "copytrades_session.session",
-    ]
-    legacy_session = next((p for p in candidates if p.exists()), None)
-    if legacy_session is None:
-        return
-    try:
-        from telethon.sessions import SQLiteSession, StringSession
-        sqlite_session = SQLiteSession(str(legacy_session.with_suffix("")))
-        string_session = StringSession.save(sqlite_session)
-        db_settings.set_str(db_path, "tg_session_blob", string_session)
-        _log.info("migrated session %s -> tg_session_blob", legacy_session)
-    except Exception as e:
-        _log.warning("session migration failed (%s): %s", legacy_session, e)
 
 
 def _acquire_single_instance_lock(app: QApplication) -> QLockFile | None:
@@ -277,14 +192,14 @@ def run(argv: list[str] | None = None) -> int:
 
     if not stacks:
         # First launch: do NOT auto-open the wizard. Just write an empty
-        # v2 config + open the main window pointed at a placeholder
-        # destination so the operator can use V2 Config to add Account
+        # config + open the main window pointed at a placeholder
+        # destination so the operator can use Config to add Account
         # / Profile / Destination / Bot / Channel one at a time. The
         # wizard remains reachable via Settings → "Setup wizard" for
         # operators who want the guided flow.
-        _ensure_empty_v2_config()
-        active = _empty_stack_for_v2_setup()
-        _log.info("first launch: opened V2 Config with empty config")
+        _ensure_empty_config()
+        active = _empty_stack_for_setup()
+        _log.info("first launch: opened Config with empty config")
     else:
         force_picker = os.environ.get("GUI_FORCE_PICKER", "") == "1"
         active = _pick_stack(stacks, state, force_picker)

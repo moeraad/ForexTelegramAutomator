@@ -37,15 +37,16 @@ _RANGES: list[tuple[str, int | None]] = [
     ("Last 30 days", 30),
 ]
 
-_AI_OPTIONS: list[tuple[str, str, str]] = [
-    ("Default (.env)", "", ""),
-    ("Anthropic — Sonnet 4.6", "anthropic", "claude-sonnet-4-6"),
-    ("Anthropic — Opus 4.7",   "anthropic", "claude-opus-4-7"),
-    ("Anthropic — Haiku 4.5",  "anthropic", "claude-haiku-4-5-20251001"),
-    ("OpenAI — gpt-5",       "openai", "gpt-5"),
-    ("OpenAI — gpt-5-mini",  "openai", "gpt-5-mini"),
-    ("OpenAI — gpt-5-nano",  "openai", "gpt-5-nano"),
-]
+def _ai_options() -> list[tuple[str, str, str]]:
+    """(label, provider, model) choices: the configured default, then
+    every model in the catalog (built-in names + whatever the provider
+    listed the last time Settings fetched it)."""
+    from src import model_catalog
+    out: list[tuple[str, str, str]] = [("Default (current settings)", "", "")]
+    for provider, title in (("anthropic", "Anthropic"), ("openai", "OpenAI")):
+        for model in model_catalog.models(provider):
+            out.append((f"{title} — {model}", provider, model))
+    return out
 
 _DRIFT_COLOR = {
     "none":     QColor("#787b86"),
@@ -311,7 +312,7 @@ class ReplayView(QWidget):
 
         controls.addWidget(QLabel("AI:"))
         self._ai_combo = QComboBox()
-        for label, provider, model in _AI_OPTIONS:
+        for label, provider, model in _ai_options():
             self._ai_combo.addItem(label, (provider, model))
         self._ai_combo.setMinimumWidth(220)
         controls.addWidget(self._ai_combo)

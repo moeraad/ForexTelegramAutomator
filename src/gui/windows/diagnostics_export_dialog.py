@@ -175,9 +175,9 @@ class DiagnosticsExportDialog(QDialog):
         )
         self._sanitize_db.setChecked(True)
         self._sanitize_db.setToolTip(
-            "Strongly recommended. Leaves API keys / Telegram session "
-            "encrypted-ciphertext blank in the shipped DB copy so the "
-            "ZIP can be sent without leaking credentials."
+            "Strongly recommended. Blanks the API keys and tokens in "
+            "the shipped DB copy. They are stored as readable text, so "
+            "with this off the ZIP contains your live credentials."
         )
         layout.addWidget(self._sanitize_db)
 

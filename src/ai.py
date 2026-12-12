@@ -56,7 +56,7 @@ def _resolve_profile_path(name: str | None = None) -> Path:
     if appdata_path.exists():
         return appdata_path
 
-    v2_path = _resolve_profile_path_from_v2()
+    v2_path = _resolve_profile_path_from_config()
     if v2_path is not None:
         return v2_path
 
@@ -67,8 +67,8 @@ def _resolve_profile_path(name: str | None = None) -> Path:
     )
 
 
-def _resolve_profile_path_from_v2() -> Path | None:
-    """Look up this destination's profile via the v2 config.
+def _resolve_profile_path_from_config() -> Path | None:
+    """Look up this destination's profile via the config.
 
     A destination in stacks_config.json has a db_path. A Route ties a
     Channel to a Destination. Each Channel references a Profile, which
@@ -81,8 +81,8 @@ def _resolve_profile_path_from_v2() -> Path | None:
     raise the canonical error".
     """
     try:
-        from src.config_v2 import load_v2
-        cfg = load_v2()
+        from src.app_config import load_app_config
+        cfg = load_app_config()
         if cfg is None:
             return None
         my_db = Path(config.DB_PATH).resolve()
@@ -117,7 +117,7 @@ def _resolve_profile_path_from_v2() -> Path | None:
                 if fb.exists():
                     return fb
     except Exception:  # noqa: BLE001
-        # v2 config malformed or absent — fall through to legacy error.
+        # config malformed or absent — fall through to legacy error.
         return None
     return None
 

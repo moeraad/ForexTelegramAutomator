@@ -358,7 +358,8 @@ def build_discovery_provider() -> LLMProvider:
     Anthropic: claude-haiku-4-5-20251001 (Haiku 4.5 is the mid-tier
       slot and already performs well on the discovery prompt)
     """
-    raw = (config.AI_PROVIDER or "anthropic").lower()
+    from src.llm_provider import current_provider
+    raw = current_provider()
     if raw == "openai":
         return OpenAIProvider(model="gpt-5-mini")
     return AnthropicProvider(model="claude-haiku-4-5-20251001")

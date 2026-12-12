@@ -302,7 +302,7 @@ def process_message(
     still inserted into ``messages`` for audit, but the AI pipeline and
     action insertion are skipped. The caller resolves halt from the v2
     config (Channel.halted or Route.halted) so orchestrator stays
-    decoupled from config_v2.
+    decoupled from app_config.
     """
     msg_id = _insert_message(conn, tg_message_id, chat_id, sender, text,
                              is_backfill=is_backfill,
@@ -376,12 +376,12 @@ def process_message(
         if not route_id or not actions:
             return actions
         try:
-            from src import config_v2
+            from src import app_config
             from src.route_rules import evaluate_pre_persistence_rules
-            cfg_path = config_v2.config_path()
-            if not config_v2.is_v2(cfg_path):
+            cfg_path = app_config.config_path()
+            if not app_config.has_app_config(cfg_path):
                 return actions
-            cfg = config_v2.load_v2(cfg_path)
+            cfg = app_config.load_app_config(cfg_path)
             if cfg is None:
                 return actions
             route = cfg.route(route_id)
@@ -425,11 +425,11 @@ def process_message(
         if not route_id:
             return {}
         try:
-            from src import config_v2
-            cfg_path = config_v2.config_path()
-            if not config_v2.is_v2(cfg_path):
+            from src import app_config
+            cfg_path = app_config.config_path()
+            if not app_config.has_app_config(cfg_path):
                 return {}
-            cfg = config_v2.load_v2(cfg_path)
+            cfg = app_config.load_app_config(cfg_path)
             if cfg is None:
                 return {}
             route = cfg.route(route_id)

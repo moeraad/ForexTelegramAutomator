@@ -1,4 +1,4 @@
-"""V2-native Services tab.
+"""Services tab.
 
 Replaces the legacy flat-table ``_ServicesTab`` (which assumed one
 stack = one 3-tuple of services). With v2 multi-channel topologies
@@ -46,39 +46,39 @@ from src.gui.theme import current_palette
 
 @dataclass(frozen=True)
 class _ServiceRow:
-    """One installable service surfaced in the v2 services tab."""
+    """One installable service surfaced in the services tab."""
     role: str            # "Account" | "Destination" | "Bot"
     entity_name: str     # human label (e.g. "Forex Engineer", "Main MT5")
     service_name: str    # NSSM service name
     subtitle: str        # "DB: ..." or "port 8765" or "-> dest_a"
-    spec_entry: dict     # the dict from derive_v2_service_spec, for install
+    spec_entry: dict     # the dict from derive_service_spec, for install
 
 
 def _collect_rows() -> tuple[list[_ServiceRow], list[_ServiceRow], list[_ServiceRow], str]:
-    """Read v2 config + derive per-role rows for the services tab.
+    """Read config + derive per-role rows for the services tab.
 
     Returns (accounts, destinations, bots, error_message). When v2
     config is unreadable, returns three empty lists plus an
     explanatory string the caller surfaces inline.
     """
     try:
-        from src import config_v2
-        from src.gui.services.v2_service_spec import derive_v2_service_spec
+        from src import app_config
+        from src.gui.services.service_spec import derive_service_spec
     except Exception as e:
-        return [], [], [], f"v2 config module unavailable: {e}"
+        return [], [], [], f"Config module unavailable: {e}"
 
-    cfg_path = config_v2.config_path()
-    if not config_v2.is_v2(cfg_path):
+    cfg_path = app_config.config_path()
+    if not app_config.has_app_config(cfg_path):
         return [], [], [], (
-            "v2 config not found at " + str(cfg_path) +
-            " - open V2 Config to add an Account / Profile / Destination / "
+            "Config not found at " + str(cfg_path) +
+            " - open Config to add an Account / Profile / Destination / "
             "Bot / Channel."
         )
-    cfg = config_v2.load_v2(cfg_path)
+    cfg = app_config.load_app_config(cfg_path)
     if cfg is None:
-        return [], [], [], "v2 config could not be loaded (parse error)."
+        return [], [], [], "Config could not be loaded (parse error)."
 
-    spec = derive_v2_service_spec(cfg)
+    spec = derive_service_spec(cfg)
     by_service: dict[str, dict] = {e["service"]: e for e in spec}
 
     accounts: list[_ServiceRow] = []
@@ -263,7 +263,7 @@ class _SectionCard(QFrame):
             _tm_empty = current_palette().text_muted
             empty = QLabel(
                 f"<span style='color:{_tm_empty}; font-style:italic;'>"
-                "(no entities in this group yet - add one via V2 Config)"
+                "(no entities in this group yet - add one via Config)"
                 "</span>"
             )
             empty.setTextFormat(Qt.TextFormat.RichText)
@@ -273,8 +273,8 @@ class _SectionCard(QFrame):
             self._rows_layout.addWidget(w)
 
 
-class ServicesTabV2(QWidget):
-    """V2-native services tab - entity-grouped with per-row + bulk controls."""
+class ServicesTab(QWidget):
+    """services tab - entity-grouped with per-row + bulk controls."""
 
     def __init__(self, stack: Stack) -> None:
         super().__init__()
@@ -310,26 +310,26 @@ class ServicesTabV2(QWidget):
         ribbon = RibbonBar([
             RibbonGroup("Install", [
                 RibbonAction("DOWNLOAD", "Install ALL",
-                             "Install every v2 service in one elevated call",
+                             "Install every service in one elevated call",
                              variant="success", callback=self._on_install_all),
                 RibbonAction("REMOVE", "Uninstall ALL",
-                             "Stop + unregister every v2 service",
+                             "Stop + unregister every service",
                              variant="danger", callback=self._on_uninstall_all),
             ]),
             RibbonGroup("Lifecycle", [
                 RibbonAction("PLAY", "Start ALL",
-                             "Start every installed v2 service",
+                             "Start every installed service",
                              variant="success", callback=self._on_start_all),
                 RibbonAction("CLOSE", "Stop ALL",
-                             "Stop every running v2 service",
+                             "Stop every running service",
                              variant="danger", callback=self._on_stop_all),
                 RibbonAction("UPDATE", "Restart ALL",
-                             "Restart every running v2 service",
+                             "Restart every running service",
                              variant="warning", callback=self._on_restart_all),
             ]),
             RibbonGroup("Utility", [
                 RibbonAction("SYNC", "Refresh",
-                             "Re-read v2 config and refresh state",
+                             "Re-read config and refresh state",
                              callback=self._refresh),
                 RibbonAction("SHARE", "Export diag.",
                              "Bundle logs + sanitized DB for the active destination",
@@ -363,7 +363,7 @@ class ServicesTabV2(QWidget):
         layout.addWidget(self._error_label)
 
     def _refresh(self) -> None:
-        """Reload from v2 config + rebuild row widgets."""
+        """Reload from config + rebuild row widgets."""
         accounts, destinations, bots, err = _collect_rows()
 
         if err:
@@ -411,8 +411,8 @@ class ServicesTabV2(QWidget):
             ok, msg = nssm_client.nssm_restart(row.service_name)
             self._notify(ok, "Restart", row.service_name, msg)
         elif key == "install":
-            from src.gui.services.bootstrap import install_v2_service_subset
-            ok, msg = install_v2_service_subset([row.spec_entry])
+            from src.gui.services.bootstrap import install_service_subset
+            ok, msg = install_service_subset([row.spec_entry])
             self._notify(ok, "Install", row.service_name, msg)
         elif key == "uninstall":
             confirm = QMessageBox.question(
@@ -457,10 +457,10 @@ class ServicesTabV2(QWidget):
         QMessageBox.warning(self, title, detail or "(no detail)")
 
     def _on_install_all(self) -> None:
-        from src.gui.services.bootstrap import install_v2_services_all
-        ok, msg = install_v2_services_all()
+        from src.gui.services.bootstrap import install_all_services
+        ok, msg = install_all_services()
         (QMessageBox.information if ok else QMessageBox.warning)(
-            self, "Install ALL v2 services", msg,
+            self, "Install ALL services", msg,
         )
         QTimer.singleShot(1500, self._refresh)
         QTimer.singleShot(4000, self._refresh)
@@ -470,7 +470,7 @@ class ServicesTabV2(QWidget):
         if not names:
             return
         confirm = QMessageBox.question(
-            self, "Uninstall ALL v2 services",
+            self, "Uninstall ALL services",
             "Stop and unregister the following services?\n\n  - "
             + "\n  - ".join(names)
             + "\n\nLogs and the database are not touched.",
@@ -485,7 +485,7 @@ class ServicesTabV2(QWidget):
         )
         if not ok:
             QMessageBox.warning(
-                self, "Uninstall ALL v2 services",
+                self, "Uninstall ALL services",
                 "Elevation cancelled or helper failed.",
             )
         QTimer.singleShot(1500, self._refresh)

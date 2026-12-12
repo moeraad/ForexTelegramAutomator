@@ -340,29 +340,38 @@ class OpenAIProvider:
 # -- Factories ---------------------------------------------------------------
 
 
+def current_provider() -> str:
+    """The configured AI provider, lower-cased; OpenAI when nothing is
+    selected (setting missing or blank). An explicit unknown value is
+    returned as-is so callers can reject it instead of silently running
+    a different provider."""
+    from src.settings_registry import DEFAULT_AI_PROVIDER
+    return (config.AI_PROVIDER or "").strip().lower() or DEFAULT_AI_PROVIDER
+
+
 def default_interpreter_model() -> str:
     return (
-        config.OPENAI_MODEL if config.AI_PROVIDER == "openai" else config.ANTHROPIC_MODEL
+        config.OPENAI_MODEL if current_provider() == "openai" else config.ANTHROPIC_MODEL
     )
 
 
 def default_triage_model() -> str:
     return (
         config.OPENAI_TRIAGE_MODEL
-        if config.AI_PROVIDER == "openai"
+        if current_provider() == "openai"
         else config.AI_TRIAGE_MODEL
     )
 
 
 def build_interpreter_provider(model: str = "") -> LLMProvider:
     resolved = model or default_interpreter_model()
-    if config.AI_PROVIDER == "openai":
+    if current_provider() == "openai":
         return OpenAIProvider(model=resolved)
     return AnthropicProvider(model=resolved)
 
 
 def build_triage_provider(model: str = "") -> LLMProvider:
     resolved = model or default_triage_model()
-    if config.AI_PROVIDER == "openai":
+    if current_provider() == "openai":
         return OpenAIProvider(model=resolved)
     return AnthropicProvider(model=resolved)

@@ -23,17 +23,17 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from src import config, config_v2
+from src import config, app_config
 from src.api import (
     _backfill_destination_channel_on_startup,
     build_app,
 )
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -210,7 +210,7 @@ def test_backfill_on_startup_matches_destination_by_db_path(monkeypatch, tmp_pat
     conn.execute("INSERT INTO messages(tg_message_id, chat_id, text) VALUES (1, -42, 'a')")
     conn.execute("INSERT INTO actions(action_type, payload_json) VALUES ('OPEN', '{}')")
 
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="a", name="A", phone="+961", session_path="", service_name="s"),),
         profiles=(Profile(id="p", name="p", path=""),),
         channels=(Channel(id="ch_main", name="Main", account_id="a", chat_id=-42, profile_id="p"),),
@@ -225,7 +225,7 @@ def test_backfill_on_startup_matches_destination_by_db_path(monkeypatch, tmp_pat
     )
     cfg_path = appdata / "CopyTrades" / "stacks_config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(cfg, cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
 
     _backfill_destination_channel_on_startup(conn, str(db_path))
     row = conn.execute("SELECT source_channel_id FROM messages WHERE tg_message_id=1").fetchone()
@@ -235,7 +235,7 @@ def test_backfill_on_startup_matches_destination_by_db_path(monkeypatch, tmp_pat
     assert row["route_id"] == "route_main"
 
 
-def test_backfill_on_startup_skips_when_v2_absent(tmp_path: Path):
+def test_backfill_on_startup_skips_when_config_absent(tmp_path: Path):
     db_path = tmp_path / "x.db"
     conn = connect(str(db_path))
     init_schema(conn)
@@ -249,12 +249,12 @@ def test_backfill_on_startup_skips_when_db_not_in_config(monkeypatch, tmp_path: 
     cfg_path = appdata / "CopyTrades" / "stacks_config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     # Config has a destination but pointing at a different DB.
-    cfg = ConfigV2(
+    cfg = AppConfig(
         destinations=(Destination(id="d", name="Other",
                                   db_path=str(tmp_path / "other.db"),
                                   api_host="", api_port=0, service_name=""),),
     )
-    config_v2.save_v2(cfg, cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
 
     this_db = tmp_path / "this.db"
     conn = connect(str(this_db))
@@ -416,7 +416,7 @@ def test_resolve_dispatch_target_matches_destination(monkeypatch, tmp_path: Path
     db_path = appdata / "CopyTrades" / "main" / "copytrades.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     db_path.touch()
-    cfg = ConfigV2(
+    cfg = AppConfig(
         destinations=(Destination(id="d", name="Main",
                                   db_path=str(db_path),
                                   api_host="127.0.0.1", api_port=8765,
@@ -427,7 +427,7 @@ def test_resolve_dispatch_target_matches_destination(monkeypatch, tmp_path: Path
     )
     cfg_path = appdata / "CopyTrades" / "stacks_config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(cfg, cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
 
     monkeypatch.setattr(config, "DB_PATH", str(db_path))
     monkeypatch.setattr(config, "API_HOST", "127.0.0.1")

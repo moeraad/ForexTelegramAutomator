@@ -6,6 +6,10 @@ same public surface so MainWindow doesn't need to change:
     nav = NavRail()
     nav.item_selected.connect(self._switch_view)
     nav.set_active("live")
+
+The rail shows each item's icon and text label. The menu button at the top
+collapses it to icons only (and back); the choice is remembered in
+state.json.
 """
 from __future__ import annotations
 
@@ -16,9 +20,14 @@ from qfluentwidgets import (
     FluentIcon,
     InfoBadge,
     InfoBadgePosition,
+    NavigationDisplayMode,
     NavigationInterface,
     NavigationItemPosition,
 )
+
+# Wide enough for the longest label ("Manual Trade", "Suggestions") beside
+# its icon without eliding.
+_EXPANDED_WIDTH = 190
 
 
 # (route_key, FluentIcon, label)
@@ -33,7 +42,7 @@ _ITEMS = [
     ("replay",     FluentIcon.UPDATE,            "Replay"),
     ("profile",    FluentIcon.PEOPLE,            "Profile"),
     ("prompts",    FluentIcon.CHAT,              "Prompts"),
-    ("v2_config",  FluentIcon.IOT,               "V2 Config"),
+    ("config",  FluentIcon.IOT,               "Config"),
     ("routes",     FluentIcon.SHARE,             "Routes"),
     ("audit",      FluentIcon.ZOOM,              "Audit"),
     ("bindings",   FluentIcon.LINK,              "Bindings"),
@@ -50,14 +59,21 @@ class NavRail(QWidget):
     def __init__(self, active: str = "live") -> None:
         super().__init__()
         self.setObjectName("NavRail")
-        self.setFixedWidth(64)
+        # Width follows the navigation widget, which sizes itself for the
+        # labelled (expanded) or icon-only (compact) state.
+        from PySide6.QtWidgets import QSizePolicy
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
 
-        # showMenuButton=False keeps the rail collapsed (icon-only).
-        # showReturnButton=False — no back arrow.
+        # The menu button toggles labels on/off. showReturnButton=False —
+        # no back arrow.
         self._nav = NavigationInterface(
-            self, showMenuButton=False, showReturnButton=False
+            self, showMenuButton=True, showReturnButton=False
         )
-        self._nav.setExpandWidth(64)
+        self._nav.setExpandWidth(_EXPANDED_WIDTH)
+        # qfluentwidgets only expands in place when the window is wider
+        # than this threshold; below it the labels open as a floating
+        # overlay that closes on the next click. 0 = always in place.
+        self._nav.setMinimumExpandWidth(0)
 
         # Track item widgets per route so set_badge() can attach an
         # InfoBadge to the actual navigation widget (REVIEW.md §3 — the
@@ -93,14 +109,35 @@ class NavRail(QWidget):
             except Exception:
                 pass
 
-        # Lay the nav widget directly in this container with no margins
-        # so the rail stays exactly 64px wide.
+        # Lay the nav widget directly in this container with no margins.
         from PySide6.QtWidgets import QVBoxLayout
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._nav)
 
         self.set_active(active)
+
+        from src.gui.services.stack_state import load_state
+        if load_state().nav_labels:
+            self._nav.expand(useAni=False)
+        # Connected after the initial expand so restoring the saved state
+        # doesn't count as the operator changing it.
+        self._nav.displayModeChanged.connect(self._on_display_mode_changed)
+
+    def labels_visible(self) -> bool:
+        return self._nav.panel.displayMode == NavigationDisplayMode.EXPAND
+
+    def _on_display_mode_changed(self, mode) -> None:
+        """Remember whether the operator left the labels on or off."""
+        from dataclasses import replace
+        from src.gui.services.stack_state import load_state, save_state
+        show = mode == NavigationDisplayMode.EXPAND
+        try:
+            state = load_state()
+            if state.nav_labels != show:
+                save_state(replace(state, nav_labels=show))
+        except OSError:
+            pass   # a failed preference write must not break navigation
 
     def set_active(self, key: str) -> None:
         try:

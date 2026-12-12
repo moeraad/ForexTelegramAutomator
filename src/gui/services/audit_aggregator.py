@@ -208,7 +208,7 @@ def search_trace(
 
     ``destinations`` is an iterable of ``(destination_id, name, db_path)``
     tuples. The caller (typically the audit view) derives this from the
-    v2 config. Decoupling from ``config_v2`` here keeps the aggregator
+    config. Decoupling from ``app_config`` here keeps the aggregator
     testable without writing a stacks_config.json.
 
     Returns a tuple aligned with the ``destinations`` order. Each
@@ -257,18 +257,18 @@ def search_trace(
     return tuple(results)
 
 
-def destinations_from_v2_config() -> tuple[tuple[str, str, Path], ...]:
-    """Helper: derive the (id, name, db_path) tuples from the v2 config.
+def destinations_from_config() -> tuple[tuple[str, str, Path], ...]:
+    """Helper: derive the (id, name, db_path) tuples from the config.
 
-    Returns an empty tuple when the v2 config is absent (fresh install
+    Returns an empty tuple when the config is absent (fresh install
     pre-migration). The audit view treats empty as "nothing to search."
     """
     try:
-        from src import config_v2
-        cfg_path = config_v2.config_path()
-        if not config_v2.is_v2(cfg_path):
+        from src import app_config
+        cfg_path = app_config.config_path()
+        if not app_config.has_app_config(cfg_path):
             return ()
-        cfg = config_v2.load_v2(cfg_path)
+        cfg = app_config.load_app_config(cfg_path)
         if cfg is None:
             return ()
         return tuple(

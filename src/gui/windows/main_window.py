@@ -23,29 +23,37 @@ from src.gui.services.risk_budget import RiskMetrics, RiskMonitor
 from src.gui.services.stack_registry import Stack, discover_stacks
 from src.gui.services.stack_state import load_state, save_state
 from src.gui.services.tray import TrayController
-from src.gui.views.cost_view import CostView
-from src.gui.views.evaluation_view import EvaluationView
-from src.gui.views.journal_view import JournalView
-from src.gui.views.live_view import LiveView
-from src.gui.views.pipeline_view import PipelineView
-from src.gui.views.profile_view import ProfileView
-from src.gui.views.prompts_view import PromptsView
-from src.gui.views.replay_view import ReplayView
-from src.gui.views.risk_view import RiskView
-from src.gui.views.settings_view import SettingsView
-from src.gui.views.audit_view import AuditView
-from src.gui.views.bot_bindings_view import BotBindingsView
-from src.gui.views.routes_matrix_view import RoutesMatrixView
-from src.gui.views.suggestions_view import SuggestionsView
-from src.gui.views.v2_config_view import V2ConfigView
-from src.gui.views.manual_trade_view import ManualTradeView
+import importlib
 
 
 _VIEW_KEYS = (
     "live", "manual", "journal", "pipeline", "evaluation", "cost", "risk",
-    "replay", "profile", "prompts", "v2_config", "routes", "audit",
+    "replay", "profile", "prompts", "config", "routes", "audit",
     "bindings", "suggestions", "settings",
 )
+
+# key -> (module, class). A screen's module is imported and its widget
+# built the first time the screen is opened, not at launch: building all
+# 16 up front cost ~1,900 widgets and pulled every view's dependencies
+# (charting, Telethon via the wizards) into memory whether used or not.
+_VIEW_CLASSES: dict[str, tuple[str, str]] = {
+    "live": ("src.gui.views.live_view", "LiveView"),
+    "manual": ("src.gui.views.manual_trade_view", "ManualTradeView"),
+    "journal": ("src.gui.views.journal_view", "JournalView"),
+    "pipeline": ("src.gui.views.pipeline_view", "PipelineView"),
+    "evaluation": ("src.gui.views.evaluation_view", "EvaluationView"),
+    "cost": ("src.gui.views.cost_view", "CostView"),
+    "risk": ("src.gui.views.risk_view", "RiskView"),
+    "replay": ("src.gui.views.replay_view", "ReplayView"),
+    "profile": ("src.gui.views.profile_view", "ProfileView"),
+    "prompts": ("src.gui.views.prompts_view", "PromptsView"),
+    "config": ("src.gui.views.config_view", "ConfigView"),
+    "routes": ("src.gui.views.routes_matrix_view", "RoutesMatrixView"),
+    "audit": ("src.gui.views.audit_view", "AuditView"),
+    "bindings": ("src.gui.views.bot_bindings_view", "BotBindingsView"),
+    "suggestions": ("src.gui.views.suggestions_view", "SuggestionsView"),
+    "settings": ("src.gui.views.settings_view", "SettingsView"),
+}
 
 
 class MainWindow(QMainWindow):
@@ -86,6 +94,10 @@ class MainWindow(QMainWindow):
         state = load_state()
         if state.last_active_view in _VIEW_KEYS:
             self._switch_view(state.last_active_view)
+        else:
+            # Same default as before (the first screen), without
+            # recording it as the operator's choice.
+            self._stack_widget.setCurrentWidget(self._view(_VIEW_KEYS[0]))
 
     def _refresh_nav_badges(self) -> None:
         """Poll the stack DB and update nav-item badges:
@@ -199,29 +211,9 @@ class MainWindow(QMainWindow):
         self._header.new_stack_requested.connect(self._open_new_stack_wizard)
         self._services_bar = ServicesBar(self._stack)
 
-        settings_view = SettingsView(self._stack)
-        replay_view = ReplayView(self._stack)
-        self._views: dict[str, QWidget] = {
-            "live": LiveView(self._stack),
-            "manual": ManualTradeView(self._stack),
-            "journal": JournalView(self._stack),
-            "pipeline": PipelineView(self._stack),
-            "evaluation": EvaluationView(self._stack),
-            "cost": CostView(self._stack),
-            "risk": RiskView(self._stack, self._risk_monitor),
-            "replay": replay_view,
-            "profile": ProfileView(self._stack),
-            "prompts": PromptsView(self._stack),
-            "v2_config": V2ConfigView(self._stack),
-            "routes": RoutesMatrixView(self._stack),
-            "audit": AuditView(self._stack),
-            "bindings": BotBindingsView(self._stack),
-            "suggestions": SuggestionsView(self._stack),
-            "settings": settings_view,
-        }
+        # Screens are created on first open — see _view().
+        self._views: dict[str, QWidget] = {}
         self._stack_widget = QStackedWidget()
-        for key in _VIEW_KEYS:
-            self._stack_widget.addWidget(self._views[key])
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -292,11 +284,29 @@ class MainWindow(QMainWindow):
             pass
         return panel
 
+    def _view(self, key: str) -> QWidget:
+        """Return the screen for ``key``, building it on first use.
+
+        A screen built later is constructed with the CURRENT stack, so it
+        needs no catch-up ``rebind`` for stack switches it missed.
+        """
+        view = self._views.get(key)
+        if view is None:
+            module_name, class_name = _VIEW_CLASSES[key]
+            cls = getattr(importlib.import_module(module_name), class_name)
+            if key == "risk":
+                view = cls(self._stack, self._risk_monitor)
+            else:
+                view = cls(self._stack)
+            self._views[key] = view
+            self._stack_widget.addWidget(view)
+        return view
+
     def _switch_view(self, key: str) -> None:
-        if key not in self._views:
+        if key not in _VIEW_CLASSES:
             return
         self._nav.set_active(key)
-        self._stack_widget.setCurrentWidget(self._views[key])
+        self._stack_widget.setCurrentWidget(self._view(key))
         save_state(replace(load_state(), last_active_view=key))
 
     def _rebind_stack(self, new_stack: Stack) -> None:

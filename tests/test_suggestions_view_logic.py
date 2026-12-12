@@ -15,7 +15,7 @@ from src.gui.views.suggestions_logic import (
 
 
 class _FakeCfg:
-    """Minimal duck-typed stand-in for ConfigV2 (channel/profile/route/destination)."""
+    """Minimal duck-typed stand-in for AppConfig (channel/profile/route/destination)."""
 
     def __init__(self, *, channels=(), profiles=(), routes=(), destinations=()):
         self._channels = list(channels)
@@ -91,7 +91,7 @@ def test_resolve_profile_path_defaults_to_live_location_when_neither_exists(tmp_
     assert resolve_profile_path(db_path, None) == db_dir / "profile.json"
 
 
-def test_resolve_channel_profile_via_v2_uses_destination_db_dir(tmp_path):
+def test_resolve_channel_profile_via_config_uses_destination_db_dir(tmp_path):
     # v2: channel -> route -> destination(db_path) -> db-adjacent profile.json,
     # NOT the (often stale) Profile.path.
     dest_dir = tmp_path / "Forex Engineer"; dest_dir.mkdir()

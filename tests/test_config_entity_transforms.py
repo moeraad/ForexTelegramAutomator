@@ -2,7 +2,7 @@
 ``with_account_added`` / ``with_profile_added`` / ``with_destination_added``
 / ``with_bot_added``.
 
-The GUI dialogs in v2_config_view delegate field validation to these
+The GUI dialogs in config_view delegate field validation to these
 transforms — testing them here means the GUI smoke tests only have to
 prove "the dialog wires inputs to the transform" rather than
 re-asserting all the validation rules.
@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import pytest
 
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -26,8 +26,8 @@ from src.config_v2 import (
 )
 
 
-def _empty_cfg() -> ConfigV2:
-    return ConfigV2()
+def _empty_cfg() -> AppConfig:
+    return AppConfig()
 
 
 # ---- with_account_added -------------------------------------------------
@@ -265,7 +265,7 @@ def test_compose_full_stack_via_transforms():
     """Sanity check: chain the four transforms + with_route_added /
     with_channel-via-apply_add_channel-equivalent to build a 1-stack
     cfg purely through pure transforms."""
-    from src.config_v2 import with_route_added
+    from src.app_config import with_route_added
     cfg = _empty_cfg()
     cfg = with_account_added(cfg, account_id="acc_a", name="A")
     cfg = with_profile_added(
@@ -278,9 +278,9 @@ def test_compose_full_stack_via_transforms():
     cfg = with_bot_added(
         cfg, bot_id="bot_main", name="Main", token_setting_key="t",
     )
-    # Channel must be added with an Account + Profile so use the v2_config_view
+    # Channel must be added with an Account + Profile so use the config_view
     # apply_add_channel helper. Routes can use with_route_added directly.
-    from src.gui.views.v2_config_view import apply_add_channel
+    from src.gui.views.config_view import apply_add_channel
     cfg = apply_add_channel(
         cfg, name="Source", chat_id=-1001,
         account_id="acc_a", profile_id="prof_p",

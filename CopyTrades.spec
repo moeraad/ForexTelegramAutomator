@@ -33,6 +33,24 @@ hiddenimports = [
     "PySide6.QtCharts",
     "src.gui.windows.main_window",
     "src.gui.windows.picker_window",
+    # Screens are imported by name on first open (main_window._VIEW_CLASSES),
+    # so PyInstaller's static analysis can't see them. Keep in step with
+    # that table — tests/gui/test_main_window_lazy_views.py checks it.
+    "src.gui.views.live_view",
+    "src.gui.views.manual_trade_view",
+    "src.gui.views.journal_view",
+    "src.gui.views.pipeline_view",
+    "src.gui.views.evaluation_view",
+    "src.gui.views.cost_view",
+    "src.gui.views.risk_view",
+    "src.gui.views.replay_view",
+    "src.gui.views.profile_view",
+    "src.gui.views.prompts_view",
+    "src.gui.views.routes_matrix_view",
+    "src.gui.views.audit_view",
+    "src.gui.views.bot_bindings_view",
+    "src.gui.views.suggestions_view",
+    "src.gui.views.settings_view",
     "src.gui.windows.splash_window",
     "src.gui.windows.telegram_wizard",
     "src.gui.windows.profile_generator_wizard",
@@ -48,14 +66,13 @@ hiddenimports = [
     "src.gui.helpers.bootstrap_nssm_install",
     "src.gui.helpers.bootstrap_services_install",
     "src.gui.helpers.bootstrap_services_uninstall",
-    "src.gui.helpers.bootstrap_v2_install",
-    "src.gui.services.v2_service_spec",
-    "src.gui.windows._wizard_v2_persist",
+    "src.gui.helpers.bootstrap_config_install",
+    "src.gui.services.service_spec",
+    "src.gui.windows._wizard_persist",
     "src.gui.services.account_credentials",
-    "src.gui.views._services_tab_v2",
+    "src.gui.views._services_tab",
     "src.ai_discovery",
     "src.profile_render",
-    "src.secret_box",
     "src.db_settings",
     # Service entrypoints — gui_launcher.py routes to these when invoked
     # with `--service api|bot|listener|shared-listener`. They're behind
@@ -81,16 +98,17 @@ hiddenimports = [
     "src.config",
     "src.db",
     # v2 multi-channel scaffolding (Steps 1-10 of multi-channel-routing
-    # plan). Imported via runtime-resolved paths (config_v2 by gui at
+    # plan). Imported via runtime-resolved paths (app_config by gui at
     # discover_stacks, notification_dispatcher by api at terminal status,
     # profile_context by listener+api at startup, etc.).
-    "src.config_v2",
+    "src.app_config",
+    "src.model_catalog",
+    "src.gui.services.setup_check",
     "src.migrations",
-    "src.migrations.config_v1_to_v2",
     "src.notification_dispatcher",
     "src.bot_outbox_tailer",
     "src.profile_context",
-    "src.gui.views.v2_config_view",
+    "src.gui.views.config_view",
     # Day-1 cleanup split (modules extracted from bot.py + api.py).
     # These are imported lazily inside post_init / build_app so static
     # analysis still wouldn't catch them; list explicitly.

@@ -23,12 +23,12 @@ from fastapi.testclient import TestClient
 from src import config
 from src.ai import AICallResult, AIClient
 from src.api import build_app
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,

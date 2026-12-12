@@ -56,10 +56,10 @@ class BackupTab(QWidget):
         info = QLabel(
             f"<span style='color:{_tm};'>Backs up every channel's DB, "
             "channel profile, and trades log to a single zip. Restoring "
-            "requires an app restart afterwards. Secrets (bot token, AI "
-            "keys) are DPAPI-encrypted to this Windows account — restore "
-            "on a different account or machine will require re-running the "
-            "setup wizard.</span>"
+            "requires an app restart afterwards. <b>The zip contains your "
+            "secrets in readable form</b> (Telegram login, bot token, AI "
+            "keys) so it restores on any PC — keep it somewhere only you "
+            "can reach.</span>"
         )
         info.setTextFormat(Qt.TextFormat.RichText)
         info.setWordWrap(True)

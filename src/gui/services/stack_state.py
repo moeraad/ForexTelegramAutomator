@@ -16,6 +16,8 @@ class AppState:
     window_geometry: str | None = None
     last_active_view: str = "live"
     theme: str = "dark"
+    # Navigation rail: True = icons with text labels, False = icons only.
+    nav_labels: bool = True
     # Per-stack persisted UI state. Currently only the Actions panel's
     # filter selections live here, keyed by stack name. The value is a
     # plain dict so adding new persisted fields doesn't require a
@@ -44,6 +46,7 @@ def load_state() -> AppState:
         window_geometry=data.get("window_geometry"),
         last_active_view=data.get("last_active_view", "live"),
         theme=data.get("theme", "dark"),
+        nav_labels=data.get("nav_labels") is not False,
         actions_filters=af,
     )
 

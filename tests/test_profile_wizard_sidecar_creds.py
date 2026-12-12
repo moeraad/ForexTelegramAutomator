@@ -1,25 +1,21 @@
-"""Profile-generator-wizard credential resolution (post-v2-cleanup).
+"""Profile-generator-wizard credential resolution.
 
-The wizard's _fetch_history now resolves Telethon creds via two paths:
-  1. Legacy: dest DB settings (Setup wizard's write target).
-  2. v2: sidecar files written by the Add Account dialog.
-
-Tests confirm the v2 fallback fires when the dest DB is empty.
+The wizard's _fetch_history resolves Telethon creds from the control
+store, via the account whose channel routes to the destination.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -28,7 +24,7 @@ from src.db import connect, init_schema
 from src.gui.services.profile_wizard import _resolve_telethon_credentials
 
 
-def _seed_v2_with_sidecar(
+def _seed_config_with_sidecar(
     monkeypatch, tmp_path: Path,
     *, api_id: int = 12345, api_hash: str = "HASHHASHHASH",
     session: str = "SIDECARSESSIONBLOB",
@@ -36,20 +32,18 @@ def _seed_v2_with_sidecar(
     """Write a v2 cfg + sidecar files; return the destination db_path."""
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    accounts_dir = appdata / "CopyTrades" / "accounts"
-    accounts_dir.mkdir(parents=True, exist_ok=True)
-    (accounts_dir / "acc_a.creds.json").write_text(
-        json.dumps({"api_id": api_id, "api_hash": api_hash}),
-        encoding="utf-8",
-    )
-    sess_file = accounts_dir / "acc_a.session.txt"
-    sess_file.write_text(session, encoding="utf-8")
+    # Add Account stores these in the control store (encrypted), keyed by
+    # account id — there are no sidecar files.
+    from src import account_secrets
+    account_secrets.set_api_creds("acc_a", api_id, api_hash)
+    account_secrets.set_session("acc_a", session)
+    sess_file = appdata / "CopyTrades" / "accounts" / "acc_a.session.txt"
 
     db_path = appdata / "CopyTrades" / "dest_x" / "copytrades.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect(str(db_path))
     init_schema(conn)
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(
             id="acc_a", name="A", phone="+1",
             session_path=str(sess_file),
@@ -72,29 +66,12 @@ def _seed_v2_with_sidecar(
                                  scope="destination",
                                  destination_id="dest_x"),),
     )
-    config_v2.save_v2(cfg)
+    app_config.save_app_config(cfg)
     return db_path
 
 
-def test_resolves_from_dest_db_when_seeded_legacy_style(tmp_path: Path):
-    """Pre-v2 / wizard-seeded path: creds in db_settings → use them."""
-    db_path = tmp_path / "x.db"
-    conn = connect(str(db_path))
-    init_schema(conn)
-    from src import db_settings
-    db_settings.set_str(db_path, "tg_api_id", "999")
-    db_settings.set_str(db_path, "tg_api_hash", "LEGACYHASHLEGACY")
-    db_settings.set_str(db_path, "tg_session_blob", "LEGACYBLOB")
-
-    api_id, api_hash, blob = _resolve_telethon_credentials(db_path)
-    assert api_id == 999
-    assert api_hash == "LEGACYHASHLEGACY"
-    assert blob == "LEGACYBLOB"
-
-
-def test_resolves_from_sidecar_when_dest_db_empty(monkeypatch, tmp_path: Path):
-    """v2 Add Account path: dest DB has no creds, sidecar files do."""
-    db_path = _seed_v2_with_sidecar(monkeypatch, tmp_path)
+def test_resolves_from_the_control_store(monkeypatch, tmp_path: Path):
+    db_path = _seed_config_with_sidecar(monkeypatch, tmp_path)
     api_id, api_hash, blob = _resolve_telethon_credentials(db_path)
     assert api_id == 12345
     assert api_hash == "HASHHASHHASH"
@@ -112,15 +89,12 @@ def test_raises_with_helpful_message_when_no_creds_anywhere(
         _resolve_telethon_credentials(db_path)
 
 
-def test_dest_db_wins_over_sidecar(monkeypatch, tmp_path: Path):
-    """When BOTH paths populate creds, the dest DB wins. Matches the
-    listener's startup behavior: once the dest DB is mirrored, it's the
-    fast path and the sidecar is just a bootstrap aid."""
-    db_path = _seed_v2_with_sidecar(monkeypatch, tmp_path)
+def test_destination_db_settings_are_ignored(monkeypatch, tmp_path: Path):
+    """Stray Telegram keys in a destination DB are not a credential source."""
+    db_path = _seed_config_with_sidecar(monkeypatch, tmp_path)
     from src import db_settings
     db_settings.set_str(db_path, "tg_api_id", "111")
     db_settings.set_str(db_path, "tg_api_hash", "DBHASHDBHASHDBHASH")
     db_settings.set_str(db_path, "tg_session_blob", "DBBLOB")
     api_id, api_hash, blob = _resolve_telethon_credentials(db_path)
-    assert api_id == 111
-    assert blob == "DBBLOB"
+    assert (api_id, api_hash, blob) == (12345, "HASHHASHHASH", "SIDECARSESSIONBLOB")

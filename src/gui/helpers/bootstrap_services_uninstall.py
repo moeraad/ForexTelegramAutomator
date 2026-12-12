@@ -20,7 +20,7 @@ Two callers historically:
 
   - Step 8 of the multi-channel plan passes the list of dangling legacy
     ``CT-<NAME>-Listener`` services found in the registry but no longer
-    named in v2 config. The list length is N (one per migrated stack).
+    named in config. The list length is N (one per migrated stack).
 """
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def main(argv: list[str]) -> int:
     names = [a.strip() for a in argv if a and a.strip()]
     if not names:
         # Most common cause: caller passed a tuple containing only empty
-        # strings (e.g., v2 entities whose service_name field was left
+        # strings (e.g., config entities whose service_name field was left
         # blank). Distinguish "operator passed nothing" from "operator
         # passed blanks" — the latter is a config-level issue, not a
         # helper-invocation bug.
@@ -94,7 +94,7 @@ def main(argv: list[str]) -> int:
             msg = (
                 "no usable service names to remove — every name passed was "
                 "blank. This usually means the channel's Account / Destination "
-                "/ Bot v2 entries have empty service_name fields. Open "
+                "/ Bot entries have empty service_name fields. Open "
                 "stacks_config.json and fill them in (e.g. CT-MyApi, "
                 "CT-MyBot, CT-Listener-myacct), then retry.\n\n"
                 f"Argv received: {argv!r}"

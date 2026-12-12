@@ -10,18 +10,24 @@ from pathlib import Path
 
 import pytest
 
-from src.config_v2 import ConfigV2
+from src.app_config import AppConfig
 
 
 @pytest.fixture
 def channels_dir(monkeypatch, tmp_path: Path) -> Path:
-    """Point BASE_DIR at a tmp tree with a channels/ subdir."""
+    """The data folder's channels/ dir (where the app saves profiles),
+    under a tmp APPDATA; BASE_DIR points at an empty tmp tree."""
     base = tmp_path / "base"
-    (base / "channels").mkdir(parents=True)
+    base.mkdir()
     monkeypatch.setattr(
         "src.gui.services.stack_registry.BASE_DIR", base,
     )
-    return base / "channels"
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    from src.gui.services.stack_registry import profiles_dir
+    d = profiles_dir()
+    d.mkdir(parents=True)
+    assert tmp_path in d.parents and base not in d.parents
+    return d
 
 
 def _seed_profile_json(dir_: Path, stem: str, *, symbol: str = "XAUUSD",
@@ -40,7 +46,7 @@ def test_discover_profile_jsons_lists_real_files_only(channels_dir: Path):
     (channels_dir / "Forex Engineer.json.bak").write_text(
         "{}", encoding="utf-8",
     )  # excluded — not *.json
-    from src.gui.views.v2_config_view import _discover_profile_jsons
+    from src.gui.views.config_view import _discover_profile_jsons
     found = [p.stem for p in _discover_profile_jsons()]
     assert set(found) == {"Forex Engineer", "SMC Daily"}
 
@@ -48,7 +54,7 @@ def test_discover_profile_jsons_lists_real_files_only(channels_dir: Path):
 def test_dialog_defaults_to_pick_when_profiles_exist(qapp, qtbot, channels_dir: Path):
     _seed_profile_json(channels_dir, "Forex Engineer", symbol="XAUUSD",
                        language="ar")
-    from src.gui.views.v2_config_view import _AddProfileDialog
+    from src.gui.views.config_view import _AddProfileDialog
     dlg = _AddProfileDialog()
     qtbot.addWidget(dlg)
     dlg.show()
@@ -66,7 +72,7 @@ def test_dialog_defaults_to_pick_when_profiles_exist(qapp, qtbot, channels_dir: 
 def test_dialog_defaults_to_new_when_no_existing_profiles(
     qapp, qtbot, channels_dir: Path,
 ):
-    from src.gui.views.v2_config_view import _AddProfileDialog
+    from src.gui.views.config_view import _AddProfileDialog
     dlg = _AddProfileDialog()
     qtbot.addWidget(dlg)
     dlg.show()
@@ -82,13 +88,13 @@ def test_dialog_pick_mode_apply_uses_selected_path(
 ):
     path = _seed_profile_json(channels_dir, "SMC", symbol="EURUSD",
                               language="en")
-    from src.gui.views.v2_config_view import _AddProfileDialog
+    from src.gui.views.config_view import _AddProfileDialog
     dlg = _AddProfileDialog()
     qtbot.addWidget(dlg)
     dlg.show()
     qapp.processEvents()
     # Pick mode + the only entry is already selected.
-    new_cfg = dlg.apply(ConfigV2())
+    new_cfg = dlg.apply(AppConfig())
     p = new_cfg.profiles[0]
     assert p.name == "SMC"
     assert p.path == str(path)
@@ -100,7 +106,7 @@ def test_dialog_pick_mode_apply_uses_selected_path(
 def test_dialog_new_mode_creates_blank_json_and_links_it(
     qapp, qtbot, channels_dir: Path,
 ):
-    from src.gui.views.v2_config_view import _AddProfileDialog
+    from src.gui.views.config_view import _AddProfileDialog
     dlg = _AddProfileDialog()
     qtbot.addWidget(dlg)
     dlg.show()
@@ -110,7 +116,7 @@ def test_dialog_new_mode_creates_blank_json_and_links_it(
     dlg._language.setText("en")
     dlg._symbol.setText("XAUUSD")
 
-    new_cfg = dlg.apply(ConfigV2())
+    new_cfg = dlg.apply(AppConfig())
     p = new_cfg.profiles[0]
     assert p.name == "Brand New Channel"
     target = channels_dir / "brand_new_channel.json"
@@ -136,14 +142,14 @@ def test_dialog_new_mode_reuses_existing_file_if_present(
         json.dumps({"name": "Pre", "symbol": "BTC", "language": "fr"}),
         encoding="utf-8",
     )
-    from src.gui.views.v2_config_view import _AddProfileDialog
+    from src.gui.views.config_view import _AddProfileDialog
     dlg = _AddProfileDialog()
     qtbot.addWidget(dlg)
     dlg.show()
     qapp.processEvents()
     dlg._mode_new.setChecked(True)
     dlg._name.setText("Already There")
-    new_cfg = dlg.apply(ConfigV2())
+    new_cfg = dlg.apply(AppConfig())
     # Path is the existing file — not blown away.
     assert Path(new_cfg.profiles[0].path) == pre_existing
     payload = json.loads(pre_existing.read_text(encoding="utf-8"))
@@ -152,7 +158,7 @@ def test_dialog_new_mode_reuses_existing_file_if_present(
 
 
 def test_write_blank_profile_json_uses_template(tmp_path: Path):
-    from src.gui.views.v2_config_view import _write_blank_profile_json
+    from src.gui.views.config_view import _write_blank_profile_json
     out = tmp_path / "x.json"
     _write_blank_profile_json(out, name="X", symbol="XAUUSD", language="ar")
     payload = json.loads(out.read_text(encoding="utf-8"))

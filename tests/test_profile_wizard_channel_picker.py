@@ -10,13 +10,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -28,7 +28,7 @@ from src.gui.services.profile_wizard import (
 )
 
 
-def _seed_v2_with_n_channels(
+def _seed_config_with_n_channels(
     monkeypatch, tmp_path: Path, *, channel_count: int,
 ) -> tuple[Path, list[Channel]]:
     """Write a v2 config with N channels all routing to one destination."""
@@ -48,7 +48,7 @@ def _seed_v2_with_n_channels(
         Route(id=f"r_{i}", channel_id=ch.id, destination_id="dest_x")
         for i, ch in enumerate(channels)
     )
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="acc_a", name="A", phone="+1",
                           session_path="", service_name="CT-Listener-acc_a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -66,7 +66,7 @@ def _seed_v2_with_n_channels(
                                  scope="destination",
                                  destination_id="dest_x"),),
     )
-    config_v2.save_v2(cfg)
+    app_config.save_app_config(cfg)
     return db_path, list(channels)
 
 
@@ -93,7 +93,7 @@ def _build_intro_page(qapp, qtbot, db_path: Path):
 
 
 def test_picker_hidden_when_single_channel(qapp, qtbot, monkeypatch, tmp_path):
-    db_path, _ = _seed_v2_with_n_channels(monkeypatch, tmp_path, channel_count=1)
+    db_path, _ = _seed_config_with_n_channels(monkeypatch, tmp_path, channel_count=1)
     page = _build_intro_page(qapp, qtbot, db_path)
     page.show()
     page.initializePage()
@@ -107,7 +107,7 @@ def test_picker_hidden_when_single_channel(qapp, qtbot, monkeypatch, tmp_path):
 def test_picker_visible_when_multiple_channels(
     qapp, qtbot, monkeypatch, tmp_path,
 ):
-    db_path, channels = _seed_v2_with_n_channels(
+    db_path, channels = _seed_config_with_n_channels(
         monkeypatch, tmp_path, channel_count=3,
     )
     page = _build_intro_page(qapp, qtbot, db_path)
@@ -124,7 +124,7 @@ def test_picker_visible_when_multiple_channels(
 
 
 def test_picker_hidden_when_no_channels(qapp, qtbot, monkeypatch, tmp_path):
-    db_path, _ = _seed_v2_with_n_channels(monkeypatch, tmp_path, channel_count=0)
+    db_path, _ = _seed_config_with_n_channels(monkeypatch, tmp_path, channel_count=0)
     page = _build_intro_page(qapp, qtbot, db_path)
     page.show()
     page.initializePage()
@@ -135,7 +135,7 @@ def test_picker_hidden_when_no_channels(qapp, qtbot, monkeypatch, tmp_path):
 
 
 def test_params_includes_chat_id_from_picker(qapp, qtbot, monkeypatch, tmp_path):
-    db_path, channels = _seed_v2_with_n_channels(
+    db_path, channels = _seed_config_with_n_channels(
         monkeypatch, tmp_path, channel_count=2,
     )
     page = _build_intro_page(qapp, qtbot, db_path)
@@ -158,7 +158,7 @@ def test_params_returns_zero_chat_id_when_no_channels(
     qapp, qtbot, monkeypatch, tmp_path,
 ):
     """0-channel case: params.chat_id=0 → worker falls back to legacy."""
-    db_path, _ = _seed_v2_with_n_channels(monkeypatch, tmp_path, channel_count=0)
+    db_path, _ = _seed_config_with_n_channels(monkeypatch, tmp_path, channel_count=0)
     page = _build_intro_page(qapp, qtbot, db_path)
     page.show()
     page.initializePage()
@@ -178,6 +178,13 @@ def test_worker_uses_params_chat_id_over_legacy(monkeypatch, tmp_path):
     init_schema(conn)
     from src import db_settings
     db_settings.set_str(db_path, "tg_watched_chat_id", "-9999")  # legacy
+    # The default provider is OpenAI, whose client refuses to construct
+    # without a key. The stubbed fetch returns no messages, so the
+    # classifier is never called — a placeholder object is enough.
+    monkeypatch.setattr(
+        "src.gui.services.profile_wizard.ai_discovery.build_discovery_provider",
+        lambda: object(),
+    )
 
     from src.gui.services.stack_registry import Stack
     stack = Stack(
@@ -211,6 +218,13 @@ def test_worker_falls_back_to_legacy_when_params_chat_id_zero(
     init_schema(conn)
     from src import db_settings
     db_settings.set_str(db_path, "tg_watched_chat_id", "-77777")  # legacy
+    # The default provider is OpenAI, whose client refuses to construct
+    # without a key. The stubbed fetch returns no messages, so the
+    # classifier is never called — a placeholder object is enough.
+    monkeypatch.setattr(
+        "src.gui.services.profile_wizard.ai_discovery.build_discovery_provider",
+        lambda: object(),
+    )
 
     from src.gui.services.stack_registry import Stack
     stack = Stack(

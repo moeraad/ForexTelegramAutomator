@@ -1,8 +1,8 @@
-"""Compose v2 entities from the legacy wizard's collected fields.
+"""Compose config entities from the legacy wizard's collected fields.
 
 The TelegramWizard pre-v2 cleanup wrote a v1 StackEntry which then
-got auto-migrated to v2 entities on next launch. This helper skips the
-round-trip — the wizard now creates v2 entities directly.
+got auto-migrated to config entities on next launch. This helper skips the
+round-trip — the wizard now creates config entities directly.
 
 Two entry points:
 
@@ -13,21 +13,22 @@ Two entry points:
     Channel + Route + BotBinding entities once the operator has
     picked the channel from Telethon.
 
-The wizard's existing ``_persist`` keeps writing per-stack DB settings
-(tg_api_id, tg_api_hash, tg_session_blob, etc.) — those belong on the
-destination DB and the listener already reads them from there.
+The wizard's ``_persist`` writes the per-destination settings (AI
+provider/keys, bot token, watched chat id) to the destination DB; the
+Telegram login (api_id, api_hash, session) goes to the control store,
+keyed by the Account.
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -40,7 +41,7 @@ def _slug(name: str, fallback: str) -> str:
 
 
 def compose_wizard_entities(
-    existing: ConfigV2 | None,
+    existing: AppConfig | None,
     *,
     stack_name: str,
     symbol: str,
@@ -49,7 +50,7 @@ def compose_wizard_entities(
     api_port: int,
     profile_path: Path,
     service_names: tuple[str, ...],
-) -> ConfigV2:
+) -> AppConfig:
     """Add Account/Profile/Destination/Bot entities for a new wizard run.
 
     The Stack-identity page calls this. Account + Bot are placeholders
@@ -61,7 +62,7 @@ def compose_wizard_entities(
     but this still does duplicate-id guards so partial wizard runs
     don't blow up on retry.
     """
-    base = existing or ConfigV2()
+    base = existing or AppConfig()
     slug = _slug(stack_name, "stack")
     acc_id = f"acc_{slug}"
     prof_id = f"prof_{slug}"
@@ -111,7 +112,7 @@ def compose_wizard_entities(
             service_name=bot_svc,
         ),)
 
-    return ConfigV2(
+    return AppConfig(
         accounts=accounts, profiles=profiles, channels=base.channels,
         destinations=destinations, bots=bots, routes=base.routes,
         bot_bindings=base.bot_bindings,
@@ -119,12 +120,12 @@ def compose_wizard_entities(
 
 
 def finalize_wizard_channel(
-    existing: ConfigV2,
+    existing: AppConfig,
     *,
     stack_name: str,
     chat_id: int,
     account_phone: str = "",
-) -> ConfigV2:
+) -> AppConfig:
     """On Finish, add Channel + Route + BotBinding wiring the entities
     created by compose_wizard_entities.
 
@@ -170,7 +171,7 @@ def finalize_wizard_channel(
             destination_id=dest_id,
         ),)
 
-    return ConfigV2(
+    return AppConfig(
         accounts=new_accounts, profiles=existing.profiles,
         channels=channels, destinations=existing.destinations,
         bots=existing.bots, routes=routes, bot_bindings=bindings,

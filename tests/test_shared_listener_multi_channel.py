@@ -27,11 +27,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src import config, config_v2
-from src.config_v2 import (
+from src import config, app_config
+from src.app_config import (
     Account,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Route,
 )
@@ -82,7 +82,7 @@ def test_resolve_returns_target_with_route_and_destination(tmp_path: Path, monke
     db = _stack_db(tmp_path / "main.db", settings={
         "api_port": "8765", "listener_shared_token": "secret123",
     })
-    cfg = ConfigV2(
+    cfg = AppConfig(
         channels=(_channel("ch_a"),),
         destinations=(_destination("dest_a", db, api_port=8765),),
         routes=(Route(id="r1", channel_id="ch_a", destination_id="dest_a"),),
@@ -104,7 +104,7 @@ def test_resolve_returns_target_with_route_and_destination(tmp_path: Path, monke
 
 def test_resolve_returns_empty_when_no_route(tmp_path: Path):
     db = _stack_db(tmp_path / "main.db")
-    cfg = ConfigV2(
+    cfg = AppConfig(
         channels=(_channel("ch_a"),),
         destinations=(_destination("dest_a", db),),
         routes=(),  # no route for ch_a
@@ -114,7 +114,7 @@ def test_resolve_returns_empty_when_no_route(tmp_path: Path):
 
 def test_resolve_returns_empty_when_route_disabled(tmp_path: Path):
     db = _stack_db(tmp_path / "main.db")
-    cfg = ConfigV2(
+    cfg = AppConfig(
         channels=(_channel("ch_a"),),
         destinations=(_destination("dest_a", db),),
         routes=(Route(id="r", channel_id="ch_a", destination_id="dest_a",
@@ -127,7 +127,7 @@ def test_resolve_returns_all_targets_for_mirror_route(tmp_path: Path):
     """Step 11: multi-route per channel returns all enabled targets."""
     db1 = _stack_db(tmp_path / "a.db", settings={"api_port": "8001"})
     db2 = _stack_db(tmp_path / "b.db", settings={"api_port": "8002"})
-    cfg = ConfigV2(
+    cfg = AppConfig(
         channels=(_channel("ch_a"),),
         destinations=(
             _destination("d1", db1, api_port=8001),
@@ -155,7 +155,7 @@ def test_resolve_skips_route_with_unknown_destination(tmp_path: Path):
     """A Route pointing at a destination not in cfg.destinations is
     skipped (logged warning) so other routes still resolve."""
     db = _stack_db(tmp_path / "main.db")
-    cfg = ConfigV2(
+    cfg = AppConfig(
         channels=(_channel("ch_a"),),
         destinations=(_destination("dest_a", db),),
         routes=(
@@ -173,7 +173,7 @@ def test_resolve_token_falls_back_to_ea_shared(tmp_path: Path, monkeypatch):
     db = _stack_db(tmp_path / "main.db", settings={
         "api_port": "8765", "ea_shared_token": "ea_secret",
     })
-    cfg = ConfigV2(
+    cfg = AppConfig(
         channels=(_channel("ch_a"),),
         destinations=(_destination("dest_a", db, api_port=8765),),
         routes=(Route(id="r", channel_id="ch_a", destination_id="dest_a"),),
@@ -186,7 +186,7 @@ def test_resolve_token_falls_back_to_ea_shared(tmp_path: Path, monkeypatch):
 
 def test_resolve_uses_port_from_destination_settings(tmp_path: Path):
     db = _stack_db(tmp_path / "main.db", settings={"api_port": "8766"})
-    cfg = ConfigV2(
+    cfg = AppConfig(
         channels=(_channel("ch_a"),),
         # api_port=0 on the Destination entity → fall back to DB settings.
         destinations=(_destination("dest_a", db, api_port=0),),

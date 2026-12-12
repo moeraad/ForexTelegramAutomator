@@ -9,22 +9,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
 )
 
 
-def _baseline_cfg() -> ConfigV2:
+def _baseline_cfg() -> AppConfig:
     """2 channels × 2 destinations, one route filled (ch_a → dest_x)."""
-    return ConfigV2(
+    return AppConfig(
         accounts=(Account(
             id="acc_a", name="Primary", phone="+961",
             session_path="x.session", service_name="CT-Listener-acc_a",
@@ -73,7 +73,7 @@ def test_routes_matrix_grid_dimensions_match_cfg(
     qtbot, tmp_stack, monkeypatch, tmp_path,
 ):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    config_v2.save_v2(_baseline_cfg())
+    app_config.save_app_config(_baseline_cfg())
     from src.gui.views.routes_matrix_view import RoutesMatrixView
     view = RoutesMatrixView(tmp_stack)
     qtbot.addWidget(view)
@@ -88,13 +88,13 @@ def test_routes_matrix_check_creates_route_on_disk(
     """Programmatically call the cell-handler (faking a user click) and
     confirm the resulting Route round-trips to stacks_config.json."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    config_v2.save_v2(_baseline_cfg())
+    app_config.save_app_config(_baseline_cfg())
     from src.gui.views.routes_matrix_view import RoutesMatrixView
     view = RoutesMatrixView(tmp_stack)
     qtbot.addWidget(view)
     # ch_b → dest_y has no route yet. Simulate the operator checking it.
     view._on_cell_checked("ch_b", "dest_y", True)
-    reloaded = config_v2.load_v2(config_v2.config_path())
+    reloaded = app_config.load_app_config(app_config.config_path())
     pairs = {(r.channel_id, r.destination_id) for r in reloaded.routes}
     assert ("ch_b", "dest_y") in pairs
 
@@ -103,13 +103,13 @@ def test_routes_matrix_uncheck_removes_route_on_disk(
     qtbot, tmp_stack, monkeypatch, tmp_path,
 ):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    config_v2.save_v2(_baseline_cfg())
+    app_config.save_app_config(_baseline_cfg())
     from src.gui.views.routes_matrix_view import RoutesMatrixView
     view = RoutesMatrixView(tmp_stack)
     qtbot.addWidget(view)
     # r_ax is the existing route — simulate uncheck.
     view._on_cell_checked("ch_a", "dest_x", False)
-    reloaded = config_v2.load_v2(config_v2.config_path())
+    reloaded = app_config.load_app_config(app_config.config_path())
     assert all(r.id != "r_ax" for r in reloaded.routes)
 
 
@@ -117,13 +117,13 @@ def test_routes_matrix_sizing_change_persists(
     qtbot, tmp_stack, monkeypatch, tmp_path,
 ):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    config_v2.save_v2(_baseline_cfg())
+    app_config.save_app_config(_baseline_cfg())
     from src.gui.views.routes_matrix_view import RoutesMatrixView
     view = RoutesMatrixView(tmp_stack)
     qtbot.addWidget(view)
     # Simulate spinbox change to 0.5×.
     view._on_cell_sizing_changed("ch_a", "dest_x", 0.5)
-    reloaded = config_v2.load_v2(config_v2.config_path())
+    reloaded = app_config.load_app_config(app_config.config_path())
     route = next(r for r in reloaded.routes if r.id == "r_ax")
     assert route.sizing_multiplier == 0.5
 
@@ -135,14 +135,14 @@ def test_routes_matrix_check_then_uncheck_keeps_deterministic_id(
     what the deterministic helper would produce, so stacks_config.json
     doesn't churn ids."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    config_v2.save_v2(_baseline_cfg())
+    app_config.save_app_config(_baseline_cfg())
     from src.gui.views.routes_matrix_view import RoutesMatrixView
     view = RoutesMatrixView(tmp_stack)
     qtbot.addWidget(view)
     # r_ax → uncheck → recheck
     view._on_cell_checked("ch_a", "dest_x", False)
     view._on_cell_checked("ch_a", "dest_x", True)
-    reloaded = config_v2.load_v2(config_v2.config_path())
+    reloaded = app_config.load_app_config(app_config.config_path())
     new_route = next(
         (r for r in reloaded.routes
          if r.channel_id == "ch_a" and r.destination_id == "dest_x"),

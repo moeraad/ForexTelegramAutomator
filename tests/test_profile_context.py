@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from src import config_v2  # noqa: F401  (ensure src package loaded)
+from src import app_config  # noqa: F401  (ensure src package loaded)
 from src.profile_context import (
     ProfileContext,
     clear_cache,

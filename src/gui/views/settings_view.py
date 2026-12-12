@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field as dc_field
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -35,8 +35,6 @@ from src import db_settings
 from src.gui.services import nssm_client
 from src.gui.services.env_io import EnvLine, is_secret, parse_env, write_env
 from src.gui.services.stack_registry import Stack
-from src.gui.services.stacks_config_io import StackEntry, load_entries, save_entries, stacks_config_path
-from src.gui.services.telegram_session import session_path
 from src.gui.theme import current_palette
 
 
@@ -68,14 +66,21 @@ class SettingsView(QWidget):
         # field-level (Tuning / Services / Backup), not lifecycle.
         layout.addLayout(title_row)
 
+        # What exactly is missing and where to fix it — shown only while
+        # setup is incomplete.
+        self._setup_detail = QLabel()
+        self._setup_detail.setTextFormat(Qt.TextFormat.RichText)
+        self._setup_detail.setWordWrap(True)
+        self._setup_detail.setVisible(False)
+        layout.addWidget(self._setup_detail)
+
         self._tabs = QTabWidget()
         self._tuning_tab = _TuningTab(stack)
         # v2 cleanup: legacy _ServicesTab (flat 3-tuple) replaced by the
-        # entity-grouped ServicesTabV2. The legacy _ChannelsTab (which
-        # edited v1 stacks_config.json directly) is retired — operators
-        # manage entities via V2 Config.
-        from src.gui.views._services_tab_v2 import ServicesTabV2
-        self._services_tab = ServicesTabV2(stack)
+        # entity-grouped ServicesTab. Operators manage entities via
+        # Config.
+        from src.gui.views._services_tab import ServicesTab
+        self._services_tab = ServicesTab(stack)
         from src.gui.views._backup_tab import BackupTab
         self._backup_tab = BackupTab()
         self._tabs.addTab(self._tuning_tab, "Tuning")
@@ -97,12 +102,14 @@ class SettingsView(QWidget):
         self._refresh_status()
 
     def _refresh_status(self) -> None:
-        missing = db_settings.missing_critical_keys(self._stack.db_path)
-        if missing:
-            self._status_label.setText(
-                f"<span style='color:#ef5350;'>setup incomplete · "
-                f"{len(missing)} critical key(s) missing</span>"
-            )
+        from src.gui.services import setup_check
+        problems = setup_check.setup_problems(self._stack.db_path)
+        self._setup_detail.setVisible(bool(problems))
+        if problems:
+            self._status_label.setText(setup_check.summary_html(problems))
+            detail = setup_check.detail_html(problems)
+            if self._setup_detail.text() != detail:
+                self._setup_detail.setText(detail)
         else:
             running = sum(
                 1 for svc in self._stack.service_names if nssm_client.service_running(svc)
@@ -113,191 +120,6 @@ class SettingsView(QWidget):
                 f"<span style='color:{_tm};'>services: {running}/{total} running</span>"
             )
         self._status_label.setTextFormat(Qt.TextFormat.RichText)
-
-
-class _ChannelsTab(QWidget):
-    HEADERS = ("Name", "Profile", "Project path", "DB override", "Services")
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._entries: list[StackEntry] = []
-        self._build_ui()
-        self._load()
-
-    def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 0)
-
-        _tm2 = current_palette().text_muted
-        info = QLabel(
-            f"<span style='color:{_tm2};'>file: {stacks_config_path()}  ·  "
-            "edits require an app restart to take effect</span>"
-        )
-        info.setTextFormat(Qt.TextFormat.RichText)
-        info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(info)
-
-        self._table = QTableWidget(0, len(self.HEADERS))
-        self._table.setHorizontalHeaderLabels(list(self.HEADERS))
-        self._table.verticalHeader().setVisible(False)
-        from src.gui.panels._table_utils import apply_full_width_headers
-        apply_full_width_headers(
-            self._table,
-            content_columns=tuple(range(self._table.columnCount() - 1)),
-        )
-        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.setAlternatingRowColors(True)
-        self._table.setShowGrid(False)
-        layout.addWidget(self._table, 1)
-
-        actions = QHBoxLayout()
-        for label, slot in (
-            ("Add",    self._on_add),
-            ("Edit",   self._on_edit),
-            ("Remove", self._on_remove),
-            ("Reload", self._load),
-            ("Save",   self._save),
-        ):
-            btn = QPushButton(label)
-            btn.clicked.connect(slot)
-            actions.addWidget(btn)
-        actions.addStretch()
-        layout.addLayout(actions)
-
-    def _load(self) -> None:
-        self._entries = load_entries()
-        self._refresh_table()
-
-    def _refresh_table(self) -> None:
-        self._table.setRowCount(len(self._entries))
-        for r, e in enumerate(self._entries):
-            for c, val in enumerate((
-                e.name,
-                e.profile_path,
-                e.project_path,
-                e.db_path or "—",
-                ", ".join(e.service_names) if e.service_names else "(auto)",
-            )):
-                item = QTableWidgetItem(val)
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self._table.setItem(r, c, item)
-
-    def _on_add(self) -> None:
-        dlg = _StackEntryDialog(self, None)
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.entry is not None:
-            self._entries.append(dlg.entry)
-            self._refresh_table()
-
-    def _on_edit(self) -> None:
-        row = self._table.currentRow()
-        if row < 0:
-            return
-        dlg = _StackEntryDialog(self, self._entries[row])
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.entry is not None:
-            self._entries[row] = dlg.entry
-            self._refresh_table()
-
-    def _on_remove(self) -> None:
-        row = self._table.currentRow()
-        if row < 0:
-            return
-        ans = QMessageBox.question(
-            self, "Remove channel",
-            f"Remove '{self._entries[row].name}' from stacks_config.json?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if ans == QMessageBox.StandardButton.Yes:
-            del self._entries[row]
-            self._refresh_table()
-
-    def _save(self) -> None:
-        save_entries(self._entries)
-        QMessageBox.information(
-            self, "Saved",
-            "Channels saved. Restart the app for changes to take full effect.",
-        )
-
-
-class _StackEntryDialog(QDialog):
-    def __init__(self, parent: QWidget, existing: StackEntry | None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Channel entry")
-        self.entry: StackEntry | None = None
-        self.resize(560, 320)
-
-        form = QFormLayout()
-        self._name = QLineEdit(existing.name if existing else "")
-        self._profile = _PathLine(existing.profile_path if existing else "", file_filter="JSON (*.json)")
-        self._project = _PathLine(existing.project_path if existing else "", dir_only=True)
-        self._db = _PathLine(existing.db_path if existing else "", file_filter="SQLite (*.db)")
-        prev = (existing.service_names if existing else None) or ["", "", ""]
-        self._svc_api = QLineEdit(prev[0])
-        self._svc_bot = QLineEdit(prev[1])
-        self._svc_list = QLineEdit(prev[2])
-        form.addRow("Name", self._name)
-        form.addRow("Profile JSON", self._profile)
-        form.addRow("Project path", self._project)
-        form.addRow("DB override (optional)", self._db)
-        form.addRow("API service name", self._svc_api)
-        form.addRow("Bot service name", self._svc_bot)
-        form.addRow("Listener service name", self._svc_list)
-
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._on_accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def _on_accept(self) -> None:
-        name = self._name.text().strip()
-        profile = self._profile.text().strip()
-        project = self._project.text().strip()
-        if not name or not profile or not project:
-            QMessageBox.warning(self, "Required",
-                                "Name, profile path, and project path are required.")
-            return
-        svc = [self._svc_api.text().strip(), self._svc_bot.text().strip(), self._svc_list.text().strip()]
-        service_names = svc if all(svc) else []
-        self.entry = StackEntry(
-            name=name,
-            profile_path=profile,
-            project_path=project,
-            db_path=self._db.text().strip(),
-            service_names=service_names,
-        )
-        self.accept()
-
-
-class _PathLine(QWidget):
-    def __init__(self, initial: str, file_filter: str | None = None, dir_only: bool = False) -> None:
-        super().__init__()
-        self._line = QLineEdit(initial)
-        self._file_filter = file_filter
-        self._dir_only = dir_only
-        btn = QPushButton("…")
-        btn.setFixedWidth(32)
-        btn.clicked.connect(self._pick)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._line, 1)
-        layout.addWidget(btn)
-
-    def text(self) -> str:
-        return self._line.text()
-
-    def setText(self, value: str) -> None:
-        self._line.setText(value)
-
-    def _pick(self) -> None:
-        if self._dir_only:
-            path = QFileDialog.getExistingDirectory(self, "Pick directory", self._line.text())
-        else:
-            path, _ = QFileDialog.getOpenFileName(self, "Pick file", self._line.text(), self._file_filter or "")
-        if path:
-            self._line.setText(path)
 
 
 @dataclass(frozen=True)
@@ -313,6 +135,38 @@ class _Field:
 _LABEL_COL_WIDTH = 260
 
 
+# Model dropdowns -> provider whose catalog fills them.
+_MODEL_FIELDS: dict[str, str] = {
+    "anthropic_model": "anthropic",
+    "ai_triage_model": "anthropic",
+    "openai_model": "openai",
+    "openai_triage_model": "openai",
+}
+
+
+class _ModelRefreshWorker(QThread):
+    """Fetches provider model lists off the UI thread."""
+    done = Signal(list, dict)   # providers refreshed, {provider: error}
+
+    def __init__(self, keys: dict[str, str], parent=None) -> None:
+        super().__init__(parent)
+        self._keys = dict(keys)
+
+    def run(self) -> None:
+        from src import model_catalog
+        ok: list[str] = []
+        errors: dict[str, str] = {}
+        for provider, key in self._keys.items():
+            try:
+                model_catalog.refresh(provider, key)
+                ok.append(provider)
+            except model_catalog.CatalogError as e:
+                errors[provider] = str(e)
+            except Exception as e:  # noqa: BLE001 — never kill the thread
+                errors[provider] = type(e).__name__
+        self.done.emit(ok, errors)
+
+
 class _TuningTab(QWidget):
     """Structured editor for non-critical DB settings.
 
@@ -326,15 +180,88 @@ class _TuningTab(QWidget):
         self._stack = stack
         self._widgets: dict[str, QWidget] = {}
         self._row_widgets: dict[str, tuple[QWidget, QWidget, QWidget]] = {}
+        self._model_worker: _ModelRefreshWorker | None = None
         self._build_ui()
+        self._apply_model_lists()
         self._load()
         self._wire_visibility()
         self._update_visibility()
+        self._refresh_models(only_if_stale=True)
 
     def rebind(self, stack: Stack) -> None:
         self._stack = stack
         self._load()
         self._update_visibility()
+
+    # ---- Model lists (fetched from the provider, cached on disk) ---------
+
+    def _apply_model_lists(self) -> None:
+        """Fill the model dropdowns from the catalog, keeping each one's
+        current selection. The field's own built-in order comes first."""
+        from src import model_catalog
+        fields = {f.key: f for _t, fs in _TUNING_SECTIONS for f in fs}
+        for key, provider in _MODEL_FIELDS.items():
+            w = self._widgets.get(key)
+            if not isinstance(w, QComboBox):
+                continue
+            builtin = list(fields[key].opts[0]) if fields[key].opts else []
+            current = w.currentData()
+            names = model_catalog.models(provider, first=builtin)
+            if current and current not in names:
+                names.append(current)
+            w.blockSignals(True)
+            w.clear()
+            for name in names:
+                w.addItem(name, name)
+            if current:
+                w.setCurrentIndex(max(0, w.findData(current)))
+            w.blockSignals(False)
+
+    def _refresh_models(self, only_if_stale: bool = False) -> None:
+        """Fetch the providers' model lists on a worker thread.
+
+        Skips providers with no API key. With ``only_if_stale`` (tab open)
+        it also skips lists fetched in the last 24h and stays silent; the
+        ribbon button forces a fetch and reports the outcome.
+        """
+        from src import model_catalog
+        if self._model_worker is not None and self._model_worker.isRunning():
+            return
+        keys: dict[str, str] = {}
+        for provider, setting in (("openai", "openai_api_key"),
+                                  ("anthropic", "anthropic_api_key")):
+            if only_if_stale and not model_catalog.is_stale(provider):
+                continue
+            key = db_settings.get_str(self._stack.db_path, setting, "")
+            if key:
+                keys[provider] = key
+        if not keys:
+            if not only_if_stale:
+                self._models_note.setText(
+                    "Model list: enter and save an AI API key first.")
+            return
+        if not only_if_stale:
+            self._models_note.setText("Model list: fetching…")
+        from src.gui.services.thread_registry import register
+        worker = _ModelRefreshWorker(keys, parent=self)
+        worker.done.connect(
+            lambda ok, errors, quiet=only_if_stale:
+                self._on_models_refreshed(ok, errors, quiet))
+        register(worker)
+        self._model_worker = worker
+        worker.start()
+
+    def _on_models_refreshed(self, ok: list, errors: dict, quiet: bool) -> None:
+        if ok:
+            self._apply_model_lists()
+        if errors:
+            # Always surface a failure the operator asked for; a background
+            # refresh only mentions it, since the built-in names still work.
+            detail = "; ".join(f"{p}: {msg}" for p, msg in errors.items())
+            self._models_note.setText(f"Model list not updated — {detail}")
+        elif ok and not quiet:
+            self._models_note.setText(
+                "Model list updated from " + ", ".join(ok) + ".")
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -354,9 +281,14 @@ class _TuningTab(QWidget):
                              variant="success", callback=self._save),
                 RibbonAction("SYNC", "Reload", "Discard pending edits and re-read from disk",
                              variant="primary", callback=self._load),
+                RibbonAction("SYNC", "Models", "Fetch the current model list from the AI provider",
+                             variant="primary", callback=self._refresh_models),
             ]),
         ])
         layout.addWidget(ribbon)
+        self._models_note = QLabel("")
+        self._models_note.setStyleSheet(f"color: {current_palette().text_muted};")
+        layout.addWidget(self._models_note)
         _tm3 = current_palette().text_muted
         note = QLabel(
             f"<span style='color:{_tm3};'>changes apply on the next service restart</span>"
@@ -455,7 +387,7 @@ class _TuningTab(QWidget):
         """Show only the model fields relevant to the selected provider."""
         if not self._row_widgets:
             return
-        main_provider = self._resolved_provider("ai_provider") or "anthropic"
+        main_provider = self._resolved_provider("ai_provider") or "openai"
 
         rules = {
             "anthropic_model": main_provider == "anthropic",
@@ -616,6 +548,13 @@ class _TuningTab(QWidget):
                     assert isinstance(w, QComboBox)
                     val = db_settings.get_str(db_path, f.key, "")
                     idx = w.findData(val)
+                    if idx < 0 and val and f.key in _MODEL_FIELDS:
+                        # A saved model the list doesn't know (not fetched
+                        # yet, or retired by the provider) must stay
+                        # selected — falling back to the first entry would
+                        # silently switch models on the next Save.
+                        w.addItem(val, val)
+                        idx = w.findData(val)
                     if idx >= 0:
                         w.setCurrentIndex(idx)
                     elif f.editable and val:
@@ -625,20 +564,7 @@ class _TuningTab(QWidget):
                 elif f.kind == "secret":
                     edit = w.findChild(QLineEdit, "secret_input")
                     if edit is not None:
-                        # Defensive decrypt: DPAPI rejects ciphertext that
-                        # was saved under a different security context
-                        # (password reset, machine restore, etc.) — we
-                        # must not crash the whole Tuning tab when that
-                        # happens. Show the field blank instead; the
-                        # placeholder hints at the recovery action.
-                        try:
-                            edit.setText(db_settings.get_str(db_path, f.key, ""))
-                        except OSError:
-                            edit.setText("")
-                            edit.setPlaceholderText(
-                                "(saved value unreadable in this session — "
-                                "paste key to re-encrypt)"
-                            )
+                        edit.setText(db_settings.get_str(db_path, f.key, ""))
                 elif f.kind == "text":
                     assert isinstance(w, QPlainTextEdit)
                     w.setPlainText(db_settings.get_str(db_path, f.key, ""))
@@ -737,19 +663,19 @@ _TUNING_SECTIONS: list[tuple[str, list[_Field]]] = [
                    "(higher accuracy, pricier). OpenAI = GPT (cheaper, faster "
                    "for simple channels)."
                ),
-               opts=(["anthropic", "openai"],)),
+               # OpenAI first: an unset provider shows (and saves) the
+               # dropdown's first entry, which must match the app default.
+               opts=(["openai", "anthropic"],)),
         _Field("anthropic_api_key", "Anthropic API key", "secret",
                tooltip=(
-                   "Claude API key (sk-ant-…). Stored DPAPI-encrypted in the "
-                   "channel's settings table. Leave blank to keep the existing "
-                   "saved key — typing a new value replaces it. If decryption "
-                   "fails (e.g. after a Windows password reset), the field "
-                   "shows blank; paste the key again to re-encrypt under the "
-                   "current session."
+                   "Claude API key (sk-ant-…). Stored as plain text in the "
+                   "channel's settings table, so it travels with a backup to "
+                   "another PC. Leave blank to keep the existing saved key — "
+                   "typing a new value replaces it."
                )),
         _Field("openai_api_key", "OpenAI API key", "secret",
                tooltip=(
-                   "OpenAI API key (sk-…). Same storage + recovery semantics "
+                   "OpenAI API key (sk-…). Same storage "
                    "as the Anthropic key above. Required for the embedding "
                    "matcher's Layer 2 even when AI_PROVIDER is set to "
                    "anthropic — the matcher uses OpenAI text-embedding-3-small "
@@ -1085,19 +1011,19 @@ class _ServicesTab(QWidget):
         # prefer this — the legacy per-stack button uses a rigid 3-tuple
         # that silently misses extra bots/accounts.
         v2_row = QHBoxLayout()
-        self._v2_install_all_btn = QPushButton("Install ALL v2 services")
-        self._v2_install_all_btn.setProperty("variant", "primary")  # cyan — broad action
-        self._v2_install_all_btn.setToolTip(
+        self._install_all_btn = QPushButton("Install ALL services")
+        self._install_all_btn.setProperty("variant", "primary")  # cyan — broad action
+        self._install_all_btn.setToolTip(
             "Reads stacks_config.json and registers every NSSM service "
             "(one per Destination, Bot, and Account) in a single elevated "
             "pass. Works correctly with multi-bot / multi-account setups."
         )
-        self._v2_install_all_btn.clicked.connect(self._on_install_v2_all)
-        v2_row.addWidget(self._v2_install_all_btn)
+        self._install_all_btn.clicked.connect(self._on_install_all)
+        v2_row.addWidget(self._install_all_btn)
         _tm5 = current_palette().text_muted
         v2_hint = QLabel(
             f"<span style='color:{_tm5};font-size:11px;'>"
-            "Replaces per-channel install for v2 configs. Each entity → 1 service. "
+            "Replaces per-channel install. Each entity → 1 service. "
             "Open Services.msc to verify after."
             "</span>"
         )
@@ -1136,20 +1062,20 @@ class _ServicesTab(QWidget):
         dlg = DiagnosticsExportDialog(self._stack, self)
         dlg.exec()
 
-    def _on_install_v2_all(self) -> None:
-        """Phase-4 v2 cleanup: install every v2 entity's service in one pass.
+    def _on_install_all(self) -> None:
+        """Install every config entity's service in one pass.
 
-        Walks the v2 config, derives the full service spec (1 API per
+        Walks the config, derives the full service spec (1 API per
         Destination + 1 per Bot + 1 per Account), writes it to a temp
-        JSON, and ShellExecuteW's the new ``bootstrap_v2_install``
+        JSON, and ShellExecuteW's the new ``bootstrap_config_install``
         helper. Operator sees one UAC prompt for the whole config.
         """
-        from src.gui.services.bootstrap import install_v2_services_all
-        ok, msg = install_v2_services_all()
+        from src.gui.services.bootstrap import install_all_services
+        ok, msg = install_all_services()
         if ok:
-            QMessageBox.information(self, "Install ALL v2 services", msg)
+            QMessageBox.information(self, "Install ALL services", msg)
         else:
-            QMessageBox.warning(self, "Install ALL v2 services", msg)
+            QMessageBox.warning(self, "Install ALL services", msg)
         # Refresh the table so the operator sees the new service rows.
         QTimer.singleShot(1500, self._refresh)
         QTimer.singleShot(4000, self._refresh)

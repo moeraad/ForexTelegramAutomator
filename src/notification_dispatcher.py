@@ -23,14 +23,14 @@ Step 7 wired only ``scope=destination``; Step 14 extended this to the
 full set. Per-event filtering on channel/route happens INSIDE the
 dispatcher (see the scope switch below); the candidate-set widening
 for which bindings COULD match this destination lives in
-``ConfigV2.bindings_for_destination``.
+``AppConfig.bindings_for_destination``.
 
 Design notes:
   - The outbox row stores ``action_id`` + ``event_type`` + small payload.
     The tailer re-fetches the action at render time so it always reflects
     the latest state (a partial close after the row was queued would still
     show the freshest data).
-  - The dispatcher is a NO-OP when v2 config is absent / has no bindings
+  - The dispatcher is a NO-OP when config is absent / has no bindings
     for this destination — single-stack pre-migration setups keep using
     the legacy ``bot.py::notification_dispatcher`` polling path.
   - The dispatcher returns the number of outbox rows written; callers
@@ -45,8 +45,8 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from src import config_v2
-from src.config_v2 import ConfigV2, Destination
+from src import app_config
+from src.app_config import AppConfig, Destination
 
 
 log = logging.getLogger("notification_dispatcher")
@@ -72,7 +72,7 @@ def dispatch_notification(
     fall back to the legacy notification path.
 
     Resolution flow:
-      1. Read v2 config from ``stacks_config.json``
+      1. Read config from ``stacks_config.json``
       2. Find the Destination whose ``db_path`` matches ``db_path`` arg
       3. Get ``bindings_for_destination(dest.id)`` — returns the union
          of global / destination / channel-that-routes-here /
@@ -93,7 +93,7 @@ def dispatch_notification(
             log.debug("dispatch_notification: cannot resolve db_path from conn")
             return 0
 
-    cfg = _resolve_v2_or_none()
+    cfg = _resolve_config_or_none()
     if cfg is None:
         return 0
 
@@ -151,8 +151,8 @@ def dispatch_notification(
     return inserted
 
 
-def has_v2_binding_for_destination(db_path: str | Path) -> bool:
-    """True iff v2 config has at least one binding covering this destination.
+def has_binding_for_destination(db_path: str | Path) -> bool:
+    """True iff config has at least one binding covering this destination.
 
     Used at ``bot.py`` startup to pick between the new tailer path and
     the legacy ``notification_dispatcher`` polling loop. Never raises —
@@ -160,7 +160,7 @@ def has_v2_binding_for_destination(db_path: str | Path) -> bool:
     default.
     """
     try:
-        cfg = _resolve_v2_or_none()
+        cfg = _resolve_config_or_none()
         if cfg is None:
             return False
         dest = _find_destination(cfg, Path(db_path))
@@ -181,7 +181,7 @@ def resolve_bot_id_for_destination(db_path: str | Path) -> str | None:
     processes if the operator wants per-channel/per-route bots.
     """
     try:
-        cfg = _resolve_v2_or_none()
+        cfg = _resolve_config_or_none()
         if cfg is None:
             return None
         dest = _find_destination(cfg, Path(db_path))
@@ -203,17 +203,17 @@ def resolve_bot_id_for_destination(db_path: str | Path) -> str | None:
 # ---- internals -------------------------------------------------------------
 
 
-def _resolve_v2_or_none() -> ConfigV2 | None:
-    cfg_path = config_v2.config_path()
-    if not config_v2.is_v2(cfg_path):
+def _resolve_config_or_none() -> AppConfig | None:
+    cfg_path = app_config.config_path()
+    if not app_config.has_app_config(cfg_path):
         return None
     try:
-        return config_v2.load_v2(cfg_path)
+        return app_config.load_app_config(cfg_path)
     except Exception:  # noqa: BLE001
         return None
 
 
-def _find_destination(cfg: ConfigV2, db_path: Path) -> Destination | None:
+def _find_destination(cfg: AppConfig, db_path: Path) -> Destination | None:
     target = db_path.resolve()
     for d in cfg.destinations:
         if d.db_path and Path(d.db_path).resolve() == target:

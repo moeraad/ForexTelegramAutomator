@@ -1,4 +1,4 @@
-"""project_dir argv plumbing for bootstrap_v2_install helper.
+"""project_dir argv plumbing for bootstrap_config_install helper.
 
 Prior helper guessed project_dir = db_path.parent.parent.parent which
 landed on %APPDATA%\\Roaming when DBs lived under CopyTrades/<dest>/ —
@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from src.gui.helpers import bootstrap_v2_install
+from src.gui.helpers import bootstrap_config_install
 
 
 def test_helper_uses_explicit_argv_project_dir(tmp_path, monkeypatch):
@@ -35,8 +35,8 @@ def test_helper_uses_explicit_argv_project_dir(tmp_path, monkeypatch):
         captured_project["runner"] = runner
         return 0
 
-    monkeypatch.setattr(bootstrap_v2_install, "_install_service", _fake_install)
-    rc = bootstrap_v2_install.main([str(spec), str(real_project)])
+    monkeypatch.setattr(bootstrap_config_install, "_install_service", _fake_install)
+    rc = bootstrap_config_install.main([str(spec), str(real_project)])
     assert rc == 0
     assert captured_project["project_dir"] == real_project
     assert captured_project["runner"] == venv_python
@@ -61,7 +61,7 @@ def test_helper_falls_back_to_spec_parent_when_no_argv(tmp_path, monkeypatch):
         captured["project_dir"] = project_dir
         return 0
 
-    monkeypatch.setattr(bootstrap_v2_install, "_install_service", _fake)
-    rc = bootstrap_v2_install.main([str(spec)])
+    monkeypatch.setattr(bootstrap_config_install, "_install_service", _fake)
+    rc = bootstrap_config_install.main([str(spec)])
     assert rc == 0
     assert captured["project_dir"] == spec_dir

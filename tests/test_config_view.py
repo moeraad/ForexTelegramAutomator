@@ -11,23 +11,23 @@ from pathlib import Path
 
 import pytest
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
 )
-from src.gui.views.v2_config_view import apply_add_channel
+from src.gui.views.config_view import apply_add_channel
 
 
-def _baseline_cfg() -> ConfigV2:
+def _baseline_cfg() -> AppConfig:
     """A minimal but complete v2 config for tests to extend."""
-    return ConfigV2(
+    return AppConfig(
         accounts=(Account(
             id="acc_a", name="Primary", phone="+961",
             session_path="x.session", service_name="CT-Listener-acc_a",
@@ -181,27 +181,27 @@ def test_rejects_unknown_bot():
         )
 
 
-# ---- Round-trip with config_v2.save_v2 ------------------------------------
+# ---- Round-trip with app_config.save_app_config ------------------------------------
 
 
 def test_added_channel_round_trips_to_disk(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     cfg = _baseline_cfg()
-    config_v2.save_v2(cfg)
+    app_config.save_app_config(cfg)
 
     cfg2 = apply_add_channel(
         cfg, name="SMC", chat_id=-1002,
         account_id="acc_a", profile_id="prof_fe",
         destination_id="dest_main", bot_id="bot_main",
     )
-    config_v2.save_v2(cfg2)
+    app_config.save_app_config(cfg2)
 
-    reloaded = config_v2.load_v2(config_v2.config_path())
+    reloaded = app_config.load_app_config(app_config.config_path())
     assert reloaded is not None
     assert len(reloaded.channels) == 2
     assert len(reloaded.routes) == 2
     assert len(reloaded.bot_bindings) == 2
 
 
-# Note: Qt-view smoke tests live in tests/gui/test_v2_config_view_smoke.py
+# Note: Qt-view smoke tests live in tests/gui/test_config_view_smoke.py
 # (the tmp_stack fixture is only available under tests/gui/).

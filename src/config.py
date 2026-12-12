@@ -42,43 +42,11 @@ LOGS_DIR = Path(DB_PATH).parent / "logs"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-# Mapping: public Python name → (settings key, type)
-_LAZY: dict[str, tuple[str, str]] = {
-    "API_HOST": ("api_host", "str"),
-    "API_PORT": ("api_port", "int"),
-    "EA_SHARED_TOKEN": ("ea_shared_token", "str"),
-    # v2 multi-channel: the listener authenticates POST /incoming_message
-    # with X-Listener-Token. Falls back to EA_SHARED_TOKEN at request-
-    # validation time if unset, so single-stack setups work without an
-    # extra configuration step. See docs/plans/2026-05-23-multi-channel-routing.md.
-    "LISTENER_SHARED_TOKEN": ("listener_shared_token", "str"),
-    "ANTHROPIC_API_KEY": ("anthropic_api_key", "str"),
-    "ANTHROPIC_MODEL": ("anthropic_model", "str"),
-    "OPENAI_API_KEY": ("openai_api_key", "str"),
-    "OPENAI_MODEL": ("openai_model", "str"),
-    "OPENAI_TRIAGE_MODEL": ("openai_triage_model", "str"),
-    "AI_PROVIDER": ("ai_provider", "str"),
-    "AI_TRIAGE_MODEL": ("ai_triage_model", "str"),
-    "AI_TRIAGE_ENABLED": ("ai_triage_enabled", "bool"),
-    "AI_THINKING_ENABLED": ("ai_thinking_enabled", "bool"),
-    "AI_THINKING_BUDGET_TOKENS": ("ai_thinking_budget_tokens", "int"),
-    "TG_API_ID": ("tg_api_id", "int"),
-    "TG_API_HASH": ("tg_api_hash", "str"),
-    "TG_PHONE": ("tg_phone", "str"),
-    "TG_SESSION_NAME": ("tg_session_name", "str"),
-    "TG_WATCHED_CHAT_ID": ("tg_watched_chat_id", "int"),
-    "TG_BOT_TOKEN": ("tg_bot_token", "str"),
-    "TG_BOT_OWNER_USER_ID": ("tg_bot_owner_user_id", "int"),
-    "CHANNEL_PROFILE": ("channel_profile", "str"),
-    "SIGNAL_MEMORY_ENABLED": ("signal_memory_enabled", "bool"),
-    "SIGNAL_MEMORY_MAX_ENTRIES": ("signal_memory_max_entries", "int"),
-    "SIGNAL_MEMORY_MAX_AGE_HOURS": ("signal_memory_max_age_hours", "int"),
-    "FINGERPRINT_BAND_PRICE": ("fingerprint_band_price", "float"),
-    "FINGERPRINT_WINDOW_HOURS": ("fingerprint_window_hours", "int"),
-    "BACKFILL_MAX_AGE_MIN": ("backfill_max_age_min", "int"),
-    "DEFAULT_AUTO_EXECUTE_DELAY_SEC": ("default_auto_execute_delay_sec", "int"),
-    "RECENT_CHAT_WINDOW": ("recent_chat_window", "int"),
-}
+# Mapping: public Python name → (settings key, type). Derived from the
+# settings registry: give a Setting an ``attr`` there to expose it here.
+from src import settings_registry
+
+_LAZY: dict[str, tuple[str, str]] = settings_registry.config_attrs()
 
 _TYPE_DEFAULT = {"str": "", "int": 0, "float": 0.0, "bool": False}
 

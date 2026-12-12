@@ -10,12 +10,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, Qt
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -41,10 +41,10 @@ def _make_row(source_channel_id: str = "ch_a") -> ActionRow:
     )
 
 
-def _seed_v2_cfg(monkeypatch, tmp_path: Path) -> None:
+def _seed_config(monkeypatch, tmp_path: Path) -> None:
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="acc_a", name="A", phone="",
                           session_path="", service_name="CT-Listener-acc_a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -65,7 +65,7 @@ def _seed_v2_cfg(monkeypatch, tmp_path: Path) -> None:
         routes=(Route(id="r", channel_id="ch_a",
                       destination_id="dest_x"),),
     )
-    config_v2.save_v2(cfg)
+    app_config.save_app_config(cfg)
 
 
 def test_channel_header_present_in_visible_columns():
@@ -86,11 +86,11 @@ def test_action_row_default_source_channel_id_blank():
     assert row.source_channel_id == ""
 
 
-def test_channel_display_name_resolves_via_v2_config(
+def test_channel_display_name_resolves_via_config(
     qapp, monkeypatch, tmp_path: Path,
 ):
     clear_channel_name_cache()
-    _seed_v2_cfg(monkeypatch, tmp_path)
+    _seed_config(monkeypatch, tmp_path)
     assert _channel_display_name("ch_a") == "SMC Daily"
     assert _channel_display_name("ch_b") == "Forex Engineer"
 
@@ -100,11 +100,11 @@ def test_channel_display_name_falls_back_to_id_for_unknown(
 ):
     """Channel id not in v2 cfg → show the raw id rather than blank."""
     clear_channel_name_cache()
-    _seed_v2_cfg(monkeypatch, tmp_path)
+    _seed_config(monkeypatch, tmp_path)
     assert _channel_display_name("ch_deleted") == "ch_deleted"
 
 
-def test_channel_display_name_falls_back_when_v2_absent(
+def test_channel_display_name_falls_back_when_config_absent(
     qapp, monkeypatch, tmp_path: Path,
 ):
     clear_channel_name_cache()
@@ -132,7 +132,7 @@ def test_model_renders_channel_name_for_tagged_row(
     qapp, monkeypatch, tmp_path: Path,
 ):
     clear_channel_name_cache()
-    _seed_v2_cfg(monkeypatch, tmp_path)
+    _seed_config(monkeypatch, tmp_path)
     model = ActionsModel()
     model._rows = [_make_row(source_channel_id="ch_a")]
     idx = model.index(0, COL_CHANNEL)
@@ -143,19 +143,19 @@ def test_model_renders_raw_id_when_channel_unknown(
     qapp, monkeypatch, tmp_path: Path,
 ):
     clear_channel_name_cache()
-    _seed_v2_cfg(monkeypatch, tmp_path)
+    _seed_config(monkeypatch, tmp_path)
     model = ActionsModel()
     model._rows = [_make_row(source_channel_id="ch_orphan")]
     idx = model.index(0, COL_CHANNEL)
     assert model.data(idx, Qt.ItemDataRole.DisplayRole) == "ch_orphan"
 
 
-def test_channel_cache_avoids_repeated_v2_reads(
+def test_channel_cache_avoids_repeated_config_reads(
     qapp, monkeypatch, tmp_path: Path,
 ):
     """Second call for the same id hits the cache (no v2 reload)."""
     clear_channel_name_cache()
-    _seed_v2_cfg(monkeypatch, tmp_path)
+    _seed_config(monkeypatch, tmp_path)
     name1 = _channel_display_name("ch_a")
     # Wipe v2 cfg between calls — cache should still serve the original name.
     monkeypatch.setenv("APPDATA", str(tmp_path / "no_appdata"))

@@ -20,12 +20,97 @@ from src.gui.helpers._helper_log import error, info
 _CREATE_NO_WINDOW = 0x08000000
 
 
+# Resolved once per helper run: the nssm.exe path, or "" when it could not
+# be found or installed (so the error dialog is shown once, not per service).
+_nssm_cached: str | None = None
+
+
+def _nssm() -> str:
+    """Full path to nssm.exe, installing it first if this PC has none.
+
+    The Install Services buttons launch this helper directly, without the
+    first-run bootstrap that normally installs NSSM — calling a bare
+    ``nssm`` here crashed with "The system cannot find the file
+    specified" on a PC where it had never been installed.
+    """
+    global _nssm_cached
+    if _nssm_cached is None:
+        from src.gui.helpers.bootstrap_nssm_install import ensure_nssm
+        path = ensure_nssm()
+        _nssm_cached = str(path) if path is not None else ""
+    return _nssm_cached
+
+
 def _nssm_set(name: str, key: str, *values: str) -> None:
     subprocess.run(
-        ["nssm", "set", name, key, *values],
+        [_nssm(), "set", name, key, *values],
         check=False,
         creationflags=_CREATE_NO_WINDOW,
     )
+
+
+# Rights the logged-on (non-admin) user needs on a service so the GUI's
+# Start / Stop / Restart buttons work without an admin prompt:
+# RP = start, WP = stop, DT = pause/continue. The rest is the read-only
+# set Windows already grants interactive users.
+_USER_CONTROL_RIGHTS = ("RP", "WP", "DT")
+_USER_READ_RIGHTS = ("CC", "LC", "SW", "LO", "CR", "RC")
+
+
+def _sddl_with_user_control(sddl: str) -> str:
+    """Return ``sddl`` with start/stop rights added for interactive users
+    (``IU``). Unchanged when they are already there or the string is not
+    a service security descriptor we understand."""
+    import re
+    sddl = sddl.strip()
+    if not sddl.startswith("D:"):
+        return sddl
+    cut = sddl.find("S:", 2)
+    dacl, sacl = (sddl, "") if cut < 0 else (sddl[:cut], sddl[cut:])
+    m = re.search(r"\(A;;([A-Z]*);;;IU\)", dacl)
+    if m is None:
+        rights = "".join(_USER_READ_RIGHTS + _USER_CONTROL_RIGHTS)
+        return f"{dacl}(A;;{rights};;;IU){sacl}"
+    have = re.findall("..", m.group(1))
+    missing = [r for r in _USER_CONTROL_RIGHTS if r not in have]
+    if not missing:
+        return sddl
+    ace = f"(A;;{''.join(have + missing)};;;IU)"
+    return dacl[:m.start()] + ace + dacl[m.end():] + sacl
+
+
+def _grant_user_control(name: str) -> None:
+    """Let the logged-on user start and stop ``name`` without elevation.
+
+    A service is created admin-only, but the GUI runs as a normal user:
+    its ``nssm start`` was refused with "OpenService(): Access is
+    denied", so freshly installed services could never be started from
+    the app. Runs on every install pass, so re-running Install Services
+    repairs services registered before this existed. Best-effort — a
+    failure here only means Start needs an admin prompt again.
+    """
+    try:
+        shown = subprocess.run(
+            ["sc", "sdshow", name], capture_output=True, text=True,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        current = (shown.stdout or "").strip()
+        if shown.returncode != 0 or not current.startswith("D:"):
+            return
+        wanted = _sddl_with_user_control(current)
+        if wanted == current:
+            return
+        done = subprocess.run(
+            ["sc", "sdset", name, wanted], capture_output=True, text=True,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if done.returncode == 0:
+            info(f"granted start/stop on {name} to the logged-on user")
+        else:
+            info(f"could not grant start/stop on {name}: "
+                 f"{(done.stdout or done.stderr).strip()}")
+    except OSError as e:
+        info(f"could not grant start/stop on {name}: {e}")
 
 
 def _service_exists(name: str) -> bool:
@@ -61,8 +146,11 @@ def _install_service(
     # space when NSSM later splits AppParameters at launch time). Going
     # through `nssm set AppParameters` with our own _quote() preserves
     # the path exactly.
+    if not _nssm():
+        # ensure_nssm already told the operator why.
+        return 5
     if not _service_exists(name):
-        install_cmd = ["nssm", "install", name, str(runner)]
+        install_cmd = [_nssm(), "install", name, str(runner)]
         inst = subprocess.run(
             install_cmd,
             capture_output=True,
@@ -98,15 +186,16 @@ def _install_service(
     _nssm_set(name, "AppThrottle", "0")
     # Services run as LocalSystem by default, where %APPDATA% resolves
     # to C:\Windows\System32\config\systemprofile\AppData\Roaming —
-    # NOT the operator's APPDATA. Without this override, v2 config
-    # discovery (config_v2.config_path) misses stacks_config.json and
-    # the listener falls back to "v2 config absent — legacy single-stack
+    # NOT the operator's APPDATA. Without this override, config
+    # discovery (app_config.config_path) misses stacks_config.json and
+    # the listener falls back to "Config absent — legacy single-stack
     # listener" mode. Inheriting the installing user's APPDATA fixes it
     # for every entrypoint (api, bot, listener, shared_listener).
     import os as _os
     appdata = _os.environ.get("APPDATA", "")
     if appdata:
         _nssm_set(name, "AppEnvironmentExtra", f"APPDATA={appdata}")
+    _grant_user_control(name)
     info(f"installed service {name} → {runner.name} {' '.join(runner_args)}")
     return 0
 
@@ -181,7 +270,7 @@ def _service_args(
     Step 13: ``account_id`` is passed for the ``shared_listener`` slot
     so the per-account NSSM service knows which account to bind to.
     Single-account back-compat: when ``account_id`` is None, the
-    listener falls through to "pick the only account in v2 config"
+    listener falls through to "pick the only account in config"
     behavior — same as Step 5.
     """
     last = module.split(".")[-1]  # 'src.api' -> 'api', 'src.shared_listener' -> 'shared_listener'

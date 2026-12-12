@@ -1,4 +1,4 @@
-"""Phase-4 v2 cleanup: install_v2_services_all() end-to-end.
+"""Phase-4 v2 cleanup: install_all_services() end-to-end.
 
 Doesn't actually elevate — mocks ``run_elevated_python`` so we can
 assert the spec content + the right helper module name being targeted.
@@ -9,26 +9,26 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
 )
 
 
-def _wire_appdata_with_full_cfg(monkeypatch, tmp_path: Path) -> ConfigV2:
-    """Write a minimal v2 config + APPDATA path so load_v2 finds it."""
+def _wire_appdata_with_full_cfg(monkeypatch, tmp_path: Path) -> AppConfig:
+    """Write a minimal v2 config + APPDATA path so load_app_config finds it."""
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
     db = appdata / "CopyTrades" / "dest_x" / "copytrades.db"
     db.parent.mkdir(parents=True, exist_ok=True)
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="acc_a", name="A", phone="+1",
                           session_path="", service_name="CT-Listener-acc_a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -48,32 +48,32 @@ def _wire_appdata_with_full_cfg(monkeypatch, tmp_path: Path) -> ConfigV2:
                                  scope="destination",
                                  destination_id="dest_x"),),
     )
-    config_v2.save_v2(cfg)
+    app_config.save_app_config(cfg)
     return cfg
 
 
-def test_install_all_returns_false_when_v2_missing(monkeypatch, tmp_path: Path):
+def test_install_all_returns_false_when_config_missing(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("APPDATA", str(tmp_path / "no_appdata"))
-    from src.gui.services.bootstrap import install_v2_services_all
-    ok, msg = install_v2_services_all()
+    from src.gui.services.bootstrap import install_all_services
+    ok, msg = install_all_services()
     assert ok is False
-    assert "v2 config" in msg.lower()
+    assert "config not found" in msg.lower()
 
 
 def test_install_all_returns_false_when_spec_empty(monkeypatch, tmp_path: Path):
     """A config with destinations but no enabled routes → no spec → fail."""
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    cfg = ConfigV2(
+    cfg = AppConfig(
         destinations=(Destination(
             id="dest_orphan", name="Orphan", db_path="/x.db",
             api_host="127.0.0.1", api_port=8765,
             service_name="CT-Orphan-Api",
         ),),
     )
-    config_v2.save_v2(cfg)
-    from src.gui.services.bootstrap import install_v2_services_all
-    ok, msg = install_v2_services_all()
+    app_config.save_app_config(cfg)
+    from src.gui.services.bootstrap import install_all_services
+    ok, msg = install_all_services()
     assert ok is False
     assert "installable" in msg.lower() or "destination" in msg.lower()
 
@@ -84,7 +84,7 @@ def test_install_all_writes_spec_and_elevates(monkeypatch, tmp_path: Path):
     captured_spec: list = []
 
     def _fake_elevate(module: str, args: list[str]) -> bool:
-        assert module == "src.gui.helpers.bootstrap_v2_install"
+        assert module == "src.gui.helpers.bootstrap_config_install"
         # Two args: [spec_path, project_dir]. project_dir argv was
         # added 2026-05-25 so the helper finds .venv on installs whose
         # APPDATA-based DB paths don't share the project root.
@@ -97,8 +97,8 @@ def test_install_all_writes_spec_and_elevates(monkeypatch, tmp_path: Path):
 
     with patch("src.gui.services.bootstrap.run_elevated_python",
                side_effect=_fake_elevate):
-        from src.gui.services.bootstrap import install_v2_services_all
-        ok, msg = install_v2_services_all()
+        from src.gui.services.bootstrap import install_all_services
+        ok, msg = install_all_services()
 
     assert ok is True
     assert "service(s)" in msg
@@ -116,8 +116,8 @@ def test_per_stack_spec_filters_to_destination_subset(
     whose service names appear in this stack's service_names tuple."""
     _wire_appdata_with_full_cfg(monkeypatch, tmp_path)
     from src.gui.services.bootstrap import BootstrapManager, _StackWorker
-    from src.gui.services.stack_registry import _stacks_from_v2
-    stacks = _stacks_from_v2(config_v2.load_v2(config_v2.config_path()))
+    from src.gui.services.stack_registry import _stacks_from_config
+    stacks = _stacks_from_config(app_config.load_app_config(app_config.config_path()))
     assert len(stacks) == 1
     worker = _StackWorker(stacks[0])
     spec = worker._derive_per_stack_spec()
@@ -126,7 +126,7 @@ def test_per_stack_spec_filters_to_destination_subset(
     assert services == {"CT-X-Api", "CT-Main-Bot", "CT-Listener-acc_a"}
 
 
-def test_per_stack_spec_returns_empty_when_v2_missing(monkeypatch, tmp_path: Path):
+def test_per_stack_spec_returns_empty_when_config_missing(monkeypatch, tmp_path: Path):
     """Legacy v1 install path: no v2 config → empty spec → caller uses
     the legacy 3-tuple helper as a fallback."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "no_appdata"))
@@ -150,9 +150,9 @@ def test_install_all_returns_false_when_elevation_cancelled(
     _wire_appdata_with_full_cfg(monkeypatch, tmp_path)
     with patch("src.gui.services.bootstrap.run_elevated_python",
                return_value=False):
-        from src.gui.services.bootstrap import install_v2_services_all
-        ok, msg = install_v2_services_all()
+        from src.gui.services.bootstrap import install_all_services
+        ok, msg = install_all_services()
     assert ok is False
     assert "elevation" in msg.lower()
     # Spec path should appear in the error so operator can re-run manually.
-    assert "ct_v2_spec_" in msg
+    assert "ct_spec_" in msg

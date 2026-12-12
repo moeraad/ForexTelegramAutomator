@@ -22,26 +22,26 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
 )
 from src.shared_listener import (
-    _resolve_v2_or_none,
+    _resolve_config_or_none,
     _validate_current_scope,
     main as shared_main,
 )
 
 
-def _write_cfg(appdata: Path, cfg: ConfigV2) -> Path:
+def _write_cfg(appdata: Path, cfg: AppConfig) -> Path:
     path = appdata / "CopyTrades" / "stacks_config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(cfg, path)
+    app_config.save_app_config(cfg, path)
     return path
 
 
@@ -59,13 +59,13 @@ def _channel(channel_id: str, account_id: str, *, enabled: bool = True) -> Chann
     )
 
 
-# ---- _resolve_v2_or_none --------------------------------------------------
+# ---- _resolve_config_or_none --------------------------------------------------
 
 
-def test_resolve_returns_none_when_v2_absent(monkeypatch, tmp_path: Path):
+def test_resolve_returns_none_when_config_absent(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     # No file written → not v2.
-    assert _resolve_v2_or_none() is None
+    assert _resolve_config_or_none() is None
 
 
 def test_resolve_returns_none_when_only_v1_present(monkeypatch, tmp_path: Path):
@@ -74,14 +74,14 @@ def test_resolve_returns_none_when_only_v1_present(monkeypatch, tmp_path: Path):
     cfg_path = appdata / "CopyTrades" / "stacks_config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps({"stacks": []}), encoding="utf-8")
-    assert _resolve_v2_or_none() is None
+    assert _resolve_config_or_none() is None
 
 
-def test_resolve_returns_config_when_v2_present(monkeypatch, tmp_path: Path):
+def test_resolve_returns_config_when_config_present(monkeypatch, tmp_path: Path):
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(accounts=(_account(),)))
-    cfg = _resolve_v2_or_none()
+    _write_cfg(appdata, AppConfig(accounts=(_account(),)))
+    cfg = _resolve_config_or_none()
     assert cfg is not None
     assert len(cfg.accounts) == 1
 
@@ -91,31 +91,31 @@ def test_resolve_returns_config_when_v2_present(monkeypatch, tmp_path: Path):
 
 def test_validate_no_accounts_exits():
     with pytest.raises(SystemExit, match="no accounts"):
-        _validate_current_scope(ConfigV2())
+        _validate_current_scope(AppConfig())
 
 
 def test_validate_multi_account_without_account_id_exits():
     """Step 13: N>1 accounts requires --account-id on the command line."""
-    cfg = ConfigV2(accounts=(_account("a1"), _account("a2")))
+    cfg = AppConfig(accounts=(_account("a1"), _account("a2")))
     with pytest.raises(SystemExit, match="MUST pass\\s+--account-id"):
         _validate_current_scope(cfg)
 
 
 def test_validate_multi_account_unknown_id_exits():
     """An --account-id that doesn't match any configured account."""
-    cfg = ConfigV2(accounts=(_account("a1"), _account("a2")))
+    cfg = AppConfig(accounts=(_account("a1"), _account("a2")))
     with pytest.raises(SystemExit, match="not found"):
         _validate_current_scope(cfg, account_id="acc_typo")
 
 
 def test_validate_no_channels_exits():
-    cfg = ConfigV2(accounts=(_account(),))
+    cfg = AppConfig(accounts=(_account(),))
     with pytest.raises(SystemExit, match="no enabled channels"):
         _validate_current_scope(cfg)
 
 
 def test_validate_disabled_channels_filtered_out():
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(_account(),),
         channels=(_channel("ch_a", "acc_primary", enabled=False),),
     )
@@ -124,7 +124,7 @@ def test_validate_disabled_channels_filtered_out():
 
 
 def test_validate_single_enabled_channel_succeeds():
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(_account(),),
         channels=(_channel("ch_a", "acc_primary"),),
     )
@@ -137,7 +137,7 @@ def test_validate_single_enabled_channel_succeeds():
 def test_validate_multi_channel_returns_all_for_step6():
     """Validation itself permits multiple channels; main() enforces the
     Step 5 single-channel limit when delegating to the legacy path."""
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(_account(),),
         channels=(
             _channel("ch_a", "acc_primary"),
@@ -151,7 +151,7 @@ def test_validate_multi_channel_returns_all_for_step6():
 # ---- main() dispatch ------------------------------------------------------
 
 
-def test_main_delegates_to_legacy_when_v2_absent(monkeypatch, tmp_path: Path):
+def test_main_delegates_to_legacy_when_config_absent(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     called = {"n": 0}
 
@@ -166,7 +166,7 @@ def test_main_delegates_to_legacy_when_v2_absent(monkeypatch, tmp_path: Path):
 def test_main_delegates_to_legacy_when_single_channel(monkeypatch, tmp_path: Path):
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(
+    _write_cfg(appdata, AppConfig(
         accounts=(_account(),),
         channels=(_channel("ch_a", "acc_primary"),),
     ))
@@ -186,7 +186,7 @@ def test_main_exits_on_multi_account_without_account_id(
     """Step 13: a multi-account config without --account-id is ambiguous."""
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(
+    _write_cfg(appdata, AppConfig(
         accounts=(_account("a1"), _account("a2")),
     ))
     # No --account-id in argv → SystemExit
@@ -199,7 +199,7 @@ def test_main_routes_multi_channel_to_new_runner(monkeypatch, tmp_path: Path):
     """Step 6: multi-channel no longer raises; it invokes _run_multi_channel."""
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(
+    _write_cfg(appdata, AppConfig(
         accounts=(_account(),),
         channels=(
             _channel("ch_a", "acc_primary"),
@@ -225,7 +225,7 @@ def test_main_routes_multi_channel_to_new_runner(monkeypatch, tmp_path: Path):
 def test_main_exits_on_account_with_no_enabled_channels(monkeypatch, tmp_path: Path):
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
-    _write_cfg(appdata, ConfigV2(
+    _write_cfg(appdata, AppConfig(
         accounts=(_account(),),
         channels=(_channel("ch_a", "acc_primary", enabled=False),),
     ))

@@ -24,7 +24,7 @@ Test cases covered:
   5. Backfill simulation: replay 3 messages with is_backfill=True per
      channel; verify all land + are flagged backfill.
   6. v1→v2 migration check (end-to-end): an existing v1 stacks_config
-     auto-migrates on first config_v2 read; deriving the same Stack
+     auto-migrates on first app_config read; deriving the same Stack
      compat-shim shape that GUI views consume.
 
 What is NOT covered here (out-of-scope for hermetic tests):
@@ -45,17 +45,17 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from src import config, config_v2
+from src import config, app_config
 from src.ai import AICallResult, AIClient
 from src.ai_triage import TriageClient
 from src.api import build_app
 from src.bot_outbox_tailer import OutboxTailer
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -94,9 +94,9 @@ def _make_destination_db(path: Path) -> None:
     conn.close()
 
 
-def _build_v2(
+def _build_config(
     tmp_path: Path,
-) -> tuple[ConfigV2, Path, dict[str, Path], dict[str, Path]]:
+) -> tuple[AppConfig, Path, dict[str, Path], dict[str, Path]]:
     """Create a v2 config with 1 account, 2 channels, 2 destinations,
     2 bots, 2 routes, 2 bindings. Returns the config + appdata root +
     per-destination DB paths + per-channel profile paths.
@@ -117,7 +117,7 @@ def _build_v2(
     _make_profile_json(profile_a_path, symbol="XAUUSD")
     _make_profile_json(profile_b_path, symbol="XAUUSD")
 
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(
             id="acc_primary", name="Primary", phone="+961",
             session_path=str(appdata / "primary.session"),
@@ -160,7 +160,7 @@ def _build_v2(
                        destination_id="dest_b"),
         ),
     )
-    config_v2.save_v2(cfg)
+    app_config.save_app_config(cfg)
     return cfg, appdata, {"dest_a": dest_a_db, "dest_b": dest_b_db}, \
         {"ch_a": profile_a_path, "ch_b": profile_b_path}
 
@@ -224,7 +224,7 @@ def test_message_for_channel_a_lands_only_in_destination_a(
     monkeypatch.setattr(config, "EA_SHARED_TOKEN", "")
     monkeypatch.setattr(config, "LISTENER_SHARED_TOKEN", "")
     clear_profile_cache()
-    cfg, _, dbs, profiles = _build_v2(tmp_path)
+    cfg, _, dbs, profiles = _build_config(tmp_path)
 
     conn_a, _, client_a = _build_destination_runtime(
         db_path=dbs["dest_a"], profile_path=profiles["ch_a"], symbol="XAUUSD",
@@ -268,7 +268,7 @@ def test_action_terminal_writes_outbox_for_bound_bot_only(
     monkeypatch.setattr(config, "EA_SHARED_TOKEN", "")
     monkeypatch.setattr(config, "LISTENER_SHARED_TOKEN", "")
     clear_profile_cache()
-    _, _, dbs, _ = _build_v2(tmp_path)
+    _, _, dbs, _ = _build_config(tmp_path)
 
     conn_a = connect(str(dbs["dest_a"]))
     init_schema(conn_a)
@@ -313,7 +313,7 @@ def test_outbox_tailer_dms_only_own_bot_rows(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(config, "EA_SHARED_TOKEN", "")
     monkeypatch.setattr(config, "LISTENER_SHARED_TOKEN", "")
     clear_profile_cache()
-    _, _, dbs, _ = _build_v2(tmp_path)
+    _, _, dbs, _ = _build_config(tmp_path)
 
     conn_a = connect(str(dbs["dest_a"]))
     init_schema(conn_a)
@@ -366,7 +366,7 @@ def test_interleaved_messages_routed_correctly(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(config, "EA_SHARED_TOKEN", "")
     monkeypatch.setattr(config, "LISTENER_SHARED_TOKEN", "")
     clear_profile_cache()
-    cfg, _, dbs, profiles = _build_v2(tmp_path)
+    cfg, _, dbs, profiles = _build_config(tmp_path)
 
     conn_a, _, client_a = _build_destination_runtime(
         db_path=dbs["dest_a"], profile_path=profiles["ch_a"], symbol="XAUUSD",
@@ -410,7 +410,7 @@ def test_backfill_messages_flagged_in_destination_db(
     monkeypatch.setattr(config, "EA_SHARED_TOKEN", "")
     monkeypatch.setattr(config, "LISTENER_SHARED_TOKEN", "")
     clear_profile_cache()
-    _, _, dbs, profiles = _build_v2(tmp_path)
+    _, _, dbs, profiles = _build_config(tmp_path)
 
     conn_a, _, client_a = _build_destination_runtime(
         db_path=dbs["dest_a"], profile_path=profiles["ch_a"], symbol="XAUUSD",
@@ -437,66 +437,6 @@ def test_backfill_messages_flagged_in_destination_db(
 # ---- Test 6 — v1→v2 migration applied to a synthetic existing config -----
 
 
-def test_v1_config_auto_migrates_to_v2(tmp_path: Path, monkeypatch):
-    """A user with an existing v1 stacks_config should get an automatic
-    one-shot migration on first GUI / shared_listener load. Verifies the
-    Step 1 migration shim still produces a coherent v2 config."""
-    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    clear_profile_cache()
-    appdata = tmp_path / "appdata"
-    appdata.mkdir(parents=True)
-
-    # Seed a v1 stacks_config (the pre-migration shape).
-    cfg_path = appdata / "CopyTrades" / "stacks_config.json"
-    cfg_path.parent.mkdir(parents=True)
-    stack_db = appdata / "CopyTrades" / "Legacy Stack" / "copytrades.db"
-    stack_db.parent.mkdir(parents=True)
-    conn = connect(str(stack_db))
-    init_schema(conn)
-    for k, v in {
-        "tg_phone": "+96100000",
-        "tg_session_name": "session",
-        "tg_watched_chat_id": "-1234",
-    }.items():
-        conn.execute(
-            "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
-            (k, v),
-        )
-    conn.commit()
-    conn.close()
-    cfg_path.write_text(json.dumps({"stacks": [{
-        "name": "Legacy Stack",
-        "profile_path": str(appdata / "CopyTrades" / "Legacy Stack" / "profile.json"),
-        "project_path": str(appdata),
-        "db_path": str(stack_db),
-        "service_names": ["CT-LEGACY-Api", "CT-LEGACY-Bot", "CT-LEGACY-Listener"],
-    }]}), encoding="utf-8")
-
-    # Trigger migration via the GUI's discover_stacks path.
-    import importlib
-    from src.gui.services import stack_registry
-    importlib.reload(stack_registry)
-    stacks = stack_registry.discover_stacks()
-    assert len(stacks) == 1
-    s = stacks[0]
-    assert s.name == "Legacy Stack"
-    # The migrated listener service is named per-account.
-    assert s.service_names[2].startswith("CT-Listener-acc_")
-
-    # And the on-disk config is now v2.
-    assert config_v2.is_v2(cfg_path)
-    v2 = config_v2.load_v2(cfg_path)
-    assert v2 is not None
-    assert len(v2.accounts) == 1
-    assert len(v2.channels) == 1
-    assert len(v2.destinations) == 1
-    assert len(v2.bots) == 1
-    assert len(v2.routes) == 1
-    assert len(v2.bot_bindings) == 1
-    # Backup file written.
-    assert (cfg_path.with_suffix(cfg_path.suffix + ".v1.bak")).exists()
-
-
 # ---- Test 7 — full chain: API ingest → dispatcher → outbox → tailer ------
 
 
@@ -514,7 +454,7 @@ def test_full_chain_ingest_to_outbox_dispatch(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(config, "EA_SHARED_TOKEN", "")
     monkeypatch.setattr(config, "LISTENER_SHARED_TOKEN", "")
     clear_profile_cache()
-    _, _, dbs, profiles = _build_v2(tmp_path)
+    _, _, dbs, profiles = _build_config(tmp_path)
 
     conn_a, _, client_a = _build_destination_runtime(
         db_path=dbs["dest_a"], profile_path=profiles["ch_a"], symbol="XAUUSD",

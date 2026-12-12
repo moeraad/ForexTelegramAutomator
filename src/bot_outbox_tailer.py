@@ -52,8 +52,8 @@ def _resolve_channel_name(source_channel_id: str | None) -> str:
     notification (aggregate routing surfaces this). Returns "" when:
       - source_channel_id is None / empty (legacy row, single-channel
         destination — caller renders plain DM without channel label)
-      - v2 config can't be loaded (fresh install pre-migration)
-      - Channel id isn't in the v2 config (orphan tag)
+      - config can't be loaded (fresh install pre-migration)
+      - Channel id isn't in the config (orphan tag)
 
     Caller treats "" as "don't label this DM" — matches the legacy DM
     shape so single-channel deployments don't gain noise.
@@ -61,11 +61,11 @@ def _resolve_channel_name(source_channel_id: str | None) -> str:
     if not source_channel_id:
         return ""
     try:
-        from src import config_v2
-        cfg_path = config_v2.config_path()
-        if not config_v2.is_v2(cfg_path):
+        from src import app_config
+        cfg_path = app_config.config_path()
+        if not app_config.has_app_config(cfg_path):
             return ""
-        cfg = config_v2.load_v2(cfg_path)
+        cfg = app_config.load_app_config(cfg_path)
         if cfg is None:
             return ""
         c = cfg.channel(source_channel_id)
@@ -324,7 +324,7 @@ class OutboxTailer:
                     actual_volume = float(pos["vol"])
         # Step 12 (aggregate routing): annotate which channel triggered
         # this action. Only labels when the source_channel_id resolves
-        # to a name in v2 config — single-channel destinations get the
+        # to a name in config — single-channel destinations get the
         # clean legacy DM (no '[from: ...]' clutter).
         source_channel_name = _resolve_channel_name(row["source_channel_id"])
         # Pull the source message's reply parent (if any) so the DM can

@@ -1,7 +1,7 @@
-"""v2 config view: surface the multi-channel routing entities in the GUI.
+"""Config view: surface the multi-channel routing entities in the GUI.
 
 Step 9 of the multi-channel plan. One tabbed view, seven sections (one
-per v2 entity type). Each section is a read-mostly table; the only
+per config entity type). Each section is a read-mostly table; the only
 mutation paths today are:
 
   - Channels tab "Add Channel" button: creates a new Channel + Route +
@@ -15,15 +15,14 @@ What's intentionally NOT in Step 9 (deferred):
     plumbing a bot token, etc. The existing per-stack "Add Stack" wizard
     in Settings still handles this for full v1-style setups.
   - Editing of Account.session_path, Destination.api_port, Bot.token,
-    Profile content. Operators can edit ``stacks_config.json`` directly
-    or use Settings + Stack wizard.
+    Profile content. Use Settings + Stack wizard (``stacks_config.json``
+    is a read-only export of the control store; edits to it are ignored).
   - Routes-matrix UI for N to M routing (mirror/aggregate). Step 16 deferred.
   - BotBindings GUI for non-destination scopes. Step 17 deferred.
 
 Acceptance gap acknowledged in the plan log: operators get full
-visibility of v2 entities + can add new channels to existing
-infrastructure. Anything beyond that path stays editable via
-``stacks_config.json`` + service restart for now.
+visibility of config entities + can add new channels to existing
+infrastructure. Anything beyond that path has no editor yet.
 """
 from __future__ import annotations
 
@@ -53,24 +52,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Route,
 )
 from src.gui.services.stack_registry import Stack
 from src.gui.theme import current_palette
 
 
-class V2ConfigView(QWidget):
-    """Read-mostly inspector + light editor for v2 stacks_config.json."""
+class ConfigView(QWidget):
+    """Read-mostly inspector + light editor for the config."""
 
     def __init__(self, stack: Stack) -> None:
         super().__init__()
         self._stack = stack
-        self._cfg: ConfigV2 | None = None
+        self._cfg: AppConfig | None = None
         self._build_ui()
         self.refresh()
 
@@ -87,20 +86,20 @@ class V2ConfigView(QWidget):
 
         header = QHBoxLayout()
         title = QLabel(
-            "<span style='font-size:16px; font-weight:700;'>V2 CONFIG</span>"
+            "<span style='font-size:16px; font-weight:700;'>CONFIG</span>"
         )
         title.setTextFormat(Qt.TextFormat.RichText)
         header.addWidget(title)
         _tm = current_palette().text_muted
         hint = QLabel(
             f"<span style='color:{_tm};'>multi-channel routing entities  ·  "
-            "edit stacks_config.json directly for full control</span>"
+            "stored in control.db  ·  stacks_config.json is a read-only export</span>"
         )
         hint.setTextFormat(Qt.TextFormat.RichText)
         header.addWidget(hint)
         header.addStretch()
         from src.gui._button_helpers import make_refresh_button
-        self._refresh_btn = make_refresh_button("Reload v2 config")
+        self._refresh_btn = make_refresh_button("Reload config")
         self._refresh_btn.clicked.connect(self.refresh)
         header.addWidget(self._refresh_btn)
         layout.addLayout(header)
@@ -173,27 +172,27 @@ class V2ConfigView(QWidget):
     # ---- Data loading -----------------------------------------------------
 
     def refresh(self) -> None:
-        """Reload v2 config from disk and repopulate every tab."""
-        cfg_path = config_v2.config_path()
+        """Reload config from disk and repopulate every tab."""
+        cfg_path = app_config.config_path()
         cfg = None
-        if config_v2.is_v2(cfg_path):
+        if app_config.has_app_config(cfg_path):
             try:
-                cfg = config_v2.load_v2(cfg_path)
+                cfg = app_config.load_app_config(cfg_path)
             except Exception as e:  # noqa: BLE001
                 self._summary.setText(
                     f"<span style='color:#ef5350;'>"
-                    f"Failed to load v2 config: {e}</span>"
+                    f"Failed to load config: {e}</span>"
                 )
         if cfg is None:
             # Empty config — let the Add dialogs work; they'll save the
             # first entity to disk and refresh will pick it up. Better
             # than blocking the operator behind an error banner.
-            cfg = config_v2.ConfigV2()
+            cfg = app_config.AppConfig()
             self._cfg = cfg
             _tm2 = current_palette().text_muted
             self._summary.setText(
                 f"<span style='color:{_tm2};'>"
-                "Empty v2 config — start by adding an Account, then a "
+                "Empty config — start by adding an Account, then a "
                 "Profile, then a Channel/Destination/Bot/Route. "
                 f"File: {cfg_path}</span>"
             )
@@ -264,7 +263,7 @@ class V2ConfigView(QWidget):
         )
         self._cfg = replace(self._cfg, channels=new_channels)
         try:
-            config_v2.save_v2(self._cfg)
+            app_config.save_app_config(self._cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(
                 self, "Save failed",
@@ -278,7 +277,7 @@ class V2ConfigView(QWidget):
         """Step 15: flip Channel.halted and persist.
 
         Halt is enforced at the API boundary (``api_helpers._resolve_halt_for_message``).
-        mtime-aware ``is_v2``/``load_v2`` picks up the new state on the
+        mtime-aware ``has_app_config``/``load_app_config`` picks up the new state on the
         next message without restarting the API or listener services.
         """
         if self._cfg is None:
@@ -287,10 +286,10 @@ class V2ConfigView(QWidget):
         if ch is None:
             return
         try:
-            self._cfg = config_v2.with_channel_halted(
+            self._cfg = app_config.with_channel_halted(
                 self._cfg, channel_id, not ch.halted,
             )
-            config_v2.save_v2(self._cfg)
+            app_config.save_app_config(self._cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
             self.refresh()
@@ -310,10 +309,10 @@ class V2ConfigView(QWidget):
         if rt is None:
             return
         try:
-            self._cfg = config_v2.with_route_halted(
+            self._cfg = app_config.with_route_halted(
                 self._cfg, route_id, not rt.halted,
             )
-            config_v2.save_v2(self._cfg)
+            app_config.save_app_config(self._cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
             self.refresh()
@@ -324,8 +323,9 @@ class V2ConfigView(QWidget):
         if self._cfg is None:
             QMessageBox.warning(
                 self, "Add Channel",
-                "v2 config failed to parse. Inspect the file in "
-                f"{config_v2.config_path()} and try again.",
+                "Config failed to load from control.db in "
+                f"{app_config.config_path().parent}. Restore a backup or "
+                "check the application log.",
             )
             return
         missing = []
@@ -350,7 +350,7 @@ class V2ConfigView(QWidget):
             return
         try:
             new_cfg = dlg.apply(self._cfg)
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
             return
@@ -361,20 +361,20 @@ class V2ConfigView(QWidget):
     def _run_add_dialog(self, dlg: "QDialog", title: str) -> None:
         """Shared OK-path for the four standalone-add dialogs.
 
-        Each dialog implements ``apply(cfg) -> ConfigV2`` and gates its
+        Each dialog implements ``apply(cfg) -> AppConfig`` and gates its
         own field validation; this helper handles modal lifetime,
         cfg-precondition checks, save, and refresh.
         """
         if self._cfg is None:
             QMessageBox.information(
-                self, title, "v2 config not loaded.",
+                self, title, "Config not loaded.",
             )
             return
         if dlg.exec_() != QDialog.Accepted:
             return
         try:
             new_cfg = dlg.apply(self._cfg)
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Save failed", str(e))
             return
@@ -409,7 +409,7 @@ class V2ConfigView(QWidget):
             return
         if self._cfg is None:
             return
-        body = f"Remove {entity_label} '{entity_id}' from v2 config?"
+        body = f"Remove {entity_label} '{entity_id}' from the config?"
         if cascade_warning:
             body += f"\n\n{cascade_warning}"
         confirm = QMessageBox.question(
@@ -421,7 +421,7 @@ class V2ConfigView(QWidget):
             return
         try:
             new_cfg = transform(self._cfg, entity_id)
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, f"Remove {entity_label}", str(e))
             return
@@ -430,7 +430,7 @@ class V2ConfigView(QWidget):
     def _remove_selected_account(self) -> None:
         self._remove_entity(
             "Account", self._tab_accounts.selected_row_id(),
-            config_v2.with_account_removed,
+            app_config.with_account_removed,
             "Cascades: every Channel belonging to this Account, plus "
             "any Routes/BotBindings pointing at those Channels.",
         )
@@ -438,7 +438,7 @@ class V2ConfigView(QWidget):
     def _remove_selected_profile(self) -> None:
         self._remove_entity(
             "Profile", self._tab_profiles.selected_row_id(),
-            config_v2.with_profile_removed,
+            app_config.with_profile_removed,
             "Refuses if any Channel still uses this Profile — reassign "
             "those Channels first.",
         )
@@ -446,7 +446,7 @@ class V2ConfigView(QWidget):
     def _remove_selected_channel(self) -> None:
         self._remove_entity(
             "Channel", self._tab_channels.selected_row_id(),
-            config_v2.with_channel_removed,
+            app_config.with_channel_removed,
             "Cascades: every Route from this Channel + any "
             "channel-scoped BotBinding.",
         )
@@ -454,7 +454,7 @@ class V2ConfigView(QWidget):
     def _remove_selected_destination(self) -> None:
         self._remove_entity(
             "Destination", self._tab_destinations.selected_row_id(),
-            config_v2.with_destination_removed,
+            app_config.with_destination_removed,
             "Cascades: every Route to this Destination + any "
             "destination-scoped BotBinding. The destination's DB file "
             "is NOT deleted.",
@@ -463,7 +463,7 @@ class V2ConfigView(QWidget):
     def _remove_selected_bot(self) -> None:
         self._remove_entity(
             "Bot", self._tab_bots.selected_row_id(),
-            config_v2.with_bot_removed,
+            app_config.with_bot_removed,
             "Cascades: every BotBinding owned by this Bot.",
         )
 
@@ -473,7 +473,7 @@ class V2ConfigView(QWidget):
         self, entity_label: str, entity_id: str,
         cfg_attr: str, entity_class,
     ) -> None:
-        """Shared form-edit flow for any v2 entity.
+        """Shared form-edit flow for any config entity.
 
         Pulls the dataclass instance by id, opens an introspected form
         (one widget per dataclass field, typed by annotation), rebuilds
@@ -515,7 +515,7 @@ class V2ConfigView(QWidget):
         )
         new_cfg = replace(self._cfg, **{cfg_attr: new_tup})
         try:
-            config_v2.save_v2(new_cfg)
+            app_config.save_app_config(new_cfg)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, f"Edit {entity_label}", str(e))
             return
@@ -524,36 +524,36 @@ class V2ConfigView(QWidget):
     def _edit_selected_account(self) -> None:
         self._edit_entity(
             "Account", self._tab_accounts.selected_row_id(),
-            "accounts", config_v2.Account,
+            "accounts", app_config.Account,
         )
 
     def _edit_selected_profile(self) -> None:
         self._edit_entity(
             "Profile", self._tab_profiles.selected_row_id(),
-            "profiles", config_v2.Profile,
+            "profiles", app_config.Profile,
         )
 
     def _edit_selected_channel(self) -> None:
         self._edit_entity(
             "Channel", self._tab_channels.selected_row_id(),
-            "channels", config_v2.Channel,
+            "channels", app_config.Channel,
         )
 
     def _edit_selected_destination(self) -> None:
         self._edit_entity(
             "Destination", self._tab_destinations.selected_row_id(),
-            "destinations", config_v2.Destination,
+            "destinations", app_config.Destination,
         )
 
     def _edit_selected_bot(self) -> None:
         self._edit_entity(
             "Bot", self._tab_bots.selected_row_id(),
-            "bots", config_v2.Bot,
+            "bots", app_config.Bot,
         )
 
 
 class _EditEntityFormDialog(QDialog):
-    """Modal form editor for one v2 entity row.
+    """Modal form editor for one config entity row.
 
     Introspects the dataclass via ``dataclasses.fields()`` + type
     annotations and renders the right widget per field:
@@ -700,7 +700,7 @@ class _EditEntityFormDialog(QDialog):
 
 
 class _EntityTable(QWidget):
-    """Simple read-only table for a v2 entity list.
+    """Simple read-only table for a config entity list.
 
     When ``add_label`` + ``on_add`` are given, a button is rendered above
     the table (operator's only mutation surface for that tab).
@@ -1005,7 +1005,7 @@ class _AddChannelDialog(QDialog):
     the account has no usable credentials yet.
     """
 
-    def __init__(self, cfg: ConfigV2, parent: QWidget | None = None) -> None:
+    def __init__(self, cfg: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._cfg = cfg
         self.setWindowTitle("Add Channel")
@@ -1162,7 +1162,7 @@ class _AddChannelDialog(QDialog):
             return
         self._service.connect(
             creds.api_id, creds.api_hash,
-            db_path=None, session_blob=creds.session_blob,
+            session_blob=creds.session_blob,
         )
 
     def _on_connected(self, authorized: bool) -> None:
@@ -1241,8 +1241,8 @@ class _AddChannelDialog(QDialog):
             return
         self.accept()
 
-    def apply(self, cfg: ConfigV2) -> ConfigV2:
-        """Compute the new ConfigV2 with channel + route + binding added.
+    def apply(self, cfg: AppConfig) -> AppConfig:
+        """Compute the new AppConfig with channel + route + binding added.
 
         Pulled out as a separate method so tests can drive it without
         Qt dialog interaction.
@@ -1259,7 +1259,7 @@ class _AddChannelDialog(QDialog):
 
 
 def apply_add_channel(
-    cfg: ConfigV2,
+    cfg: AppConfig,
     *,
     name: str,
     chat_id: int,
@@ -1267,8 +1267,8 @@ def apply_add_channel(
     profile_id: str,
     destination_id: str,
     bot_id: str,
-) -> ConfigV2:
-    """Pure function: derive a new ConfigV2 with one extra channel wired
+) -> AppConfig:
+    """Pure function: derive a new AppConfig with one extra channel wired
     to existing Profile + Destination + Bot.
 
     Validates uniqueness and references. Raises ValueError on conflict.
@@ -1343,17 +1343,17 @@ class _AddAccountDialog(QDialog):
     field rows as the flow progresses):
 
       Phase 1  basics — name, phone, api_id, api_hash. "Connect" submits.
-      Phase 2  code   — Telegram SMS code field. Optional 2FA password
-                        slot reveals if Telegram demands it.
+      Phase 2  code   — login code field. Telegram picks the delivery
+                        channel (usually an in-app message, NOT SMS); the
+                        status line says which, and "Resend" asks for the
+                        fallback channel. Optional 2FA password slot
+                        reveals if Telegram demands it.
       Phase 3  saved  — display "logged in as <name>"; OK closes the
                         dialog and ``apply()`` writes the Account row.
 
-    Persistence: the StringSession blob is written to a per-account file
-    at ``%APPDATA%/CopyTrades/accounts/<account_id>.session.txt``. On
-    listener start, ``shared_listener`` falls back to that file when the
-    destination DB doesn't yet have a ``tg_session_blob`` (Step "session
-    fallback"). First successful listener tick mirrors the blob into the
-    destination DB so subsequent starts use the fast path.
+    Persistence: the StringSession blob is stored in the
+    control store (``src.account_secrets``), keyed by account id. The
+    listener reads it from there at startup.
 
     Cancel at any phase cleans up the worker thread.
     """
@@ -1369,6 +1369,7 @@ class _AddAccountDialog(QDialog):
         self._service = TelegramSessionService(self)
         self._service.error.connect(self._on_error)
         self._service.connected.connect(self._on_connected)
+        self._service.code_delivery.connect(self._on_code_delivery)
         self._service.code_sent.connect(self._on_code_sent)
         self._service.signed_in.connect(self._on_signed_in)
         self._service.password_required.connect(self._on_password_required)
@@ -1376,9 +1377,14 @@ class _AddAccountDialog(QDialog):
         self._service.me_ready.connect(self._on_me)
         self._service.start_thread()
 
+        # Where Telegram said it sent the code (CodeDelivery) — arrives just
+        # before code_sent. None until the first code request succeeds.
+        self._delivery = None
+        self._can_resend = False
         self._account_id: str = ""
         self._session_blob: str = ""
         self._me_name: str = ""
+        self._me_id: int = 0
 
         outer = QVBoxLayout(self)
         self._form = QFormLayout()
@@ -1418,6 +1424,12 @@ class _AddAccountDialog(QDialog):
         self._action_btn.setProperty("variant", "primary")
         self._action_btn.clicked.connect(self._on_action)
         actions.addWidget(self._action_btn)
+        # Revealed once a code has been requested. Telegram's first choice
+        # is usually an in-app message; this asks for its fallback (SMS).
+        self._resend_btn = QPushButton("Resend code")
+        self._resend_btn.clicked.connect(self._on_resend)
+        self._resend_btn.setVisible(False)
+        actions.addWidget(self._resend_btn)
         actions.addStretch()
         outer.addLayout(actions)
 
@@ -1511,10 +1523,11 @@ class _AddAccountDialog(QDialog):
             self._show_error("API hash looks too short (32 hex chars).")
             return
 
+        self._delivery = None
         self._set_status("connecting to Telegram…", muted=True)
         self._lock_basics()
-        # connect() with db_path=None — we'll snapshot the blob manually.
-        self._service.connect(api_id, api_hash, db_path=None)
+        # connect() without an account id — we'll snapshot the blob manually.
+        self._service.connect(api_id, api_hash)
 
     def _submit_code(self) -> None:
         code = self._code.text().strip()
@@ -1525,6 +1538,11 @@ class _AddAccountDialog(QDialog):
         self._service.sign_in(
             self._phone.text().strip(), code, self._phone_code_hash,
         )
+
+    def _on_resend(self) -> None:
+        self._resend_btn.setEnabled(False)
+        self._set_status("asking Telegram to resend the code…", muted=True)
+        self._service.resend_code(self._phone.text().strip())
 
     def _submit_password(self) -> None:
         pwd = self._password.text()
@@ -1551,6 +1569,9 @@ class _AddAccountDialog(QDialog):
         self._set_status("requesting login code…", muted=True)
         self._service.send_code(self._phone.text().strip())
 
+    def _on_code_delivery(self, delivery) -> None:
+        self._delivery = delivery
+
     def _on_code_sent(self, phone_code_hash: str) -> None:
         self._phone_code_hash = phone_code_hash
         self._phase = "awaiting_code"
@@ -1559,10 +1580,32 @@ class _AddAccountDialog(QDialog):
         self._code.setFocus()
         self._action_btn.setEnabled(True)
         self._action_btn.setText("Sign in")
-        self._set_status(
-            "Code sent — check your Telegram app, enter the code, click Sign in.",
-            muted=True,
+        # Say WHERE Telegram sent it — an in-app message is the default for
+        # a number that's already logged in elsewhere, and operators waiting
+        # for an SMS read that as "the code was never sent".
+        d = self._delivery
+        next_label = getattr(d, "next_label", "") if d is not None else ""
+        if d is None:
+            msg = "Code sent — check your Telegram app, enter the code, click Sign in."
+            self._can_resend = True
+        else:
+            import html
+            msg = (f"Code sent {html.escape(d.summary)}. "
+                   "Enter it below and click Sign in.")
+            self._can_resend = bool(next_label)
+            if next_label:
+                wait = f" within about {d.timeout}s" if d.timeout else ""
+                msg += (f" If it does not arrive{wait}, click "
+                        f"<b>Resend via {html.escape(next_label)}</b>.")
+            else:
+                msg += (" Telegram offers no other delivery method for this "
+                        "login attempt.")
+        self._resend_btn.setText(
+            f"Resend via {next_label}" if next_label else "Resend code"
         )
+        self._resend_btn.setVisible(True)
+        self._resend_btn.setEnabled(self._can_resend)
+        self._set_status(msg, muted=False)
 
     def _on_password_required(self) -> None:
         self._phase = "password_needed"
@@ -1571,6 +1614,7 @@ class _AddAccountDialog(QDialog):
         self._password.setFocus()
         self._action_btn.setEnabled(True)
         self._action_btn.setText("Verify password")
+        self._resend_btn.setVisible(False)
         self._set_status(
             "Telegram requires your 2FA password.", muted=True,
         )
@@ -1585,6 +1629,10 @@ class _AddAccountDialog(QDialog):
         bits = [b for b in (getattr(me, "first_name", ""),
                             getattr(me, "last_name", "")) if b]
         self._me_name = " ".join(bits) or getattr(me, "username", "") or "(no name)"
+        try:
+            self._me_id = int(getattr(me, "id", 0) or 0)
+        except (TypeError, ValueError):
+            self._me_id = 0
 
     def _on_snapshot(self, blob: str) -> None:
         if not blob:
@@ -1596,6 +1644,7 @@ class _AddAccountDialog(QDialog):
         self._session_blob = blob
         self._phase = "done"
         self._action_btn.setEnabled(False)
+        self._resend_btn.setVisible(False)
         self._code.setEnabled(False)
         self._password.setEnabled(False)
         self._btns.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
@@ -1605,15 +1654,21 @@ class _AddAccountDialog(QDialog):
             muted=False,
         )
 
-    def _on_error(self, _kind: str, msg: str) -> None:
+    def _on_error(self, kind: str, msg: str) -> None:
         self._show_error(msg)
         # Re-enable the relevant phase's input so the operator can retry.
         if self._phase == "basics":
             self._unlock_basics()
+        elif self._phase == "awaiting_code":
+            # Telegram has no further fallback channel — keep Resend off so
+            # the operator isn't invited to hit the same wall again.
+            if kind == "resend_unavailable":
+                self._can_resend = False
+            self._resend_btn.setEnabled(self._can_resend)
 
     # ---- Persistence ----------------------------------------------------
 
-    def apply(self, cfg: ConfigV2) -> ConfigV2:
+    def apply(self, cfg: AppConfig) -> AppConfig:
         if not self._session_blob:
             raise ValueError(
                 "Account auth did not complete — sign in first, then OK.",
@@ -1621,43 +1676,34 @@ class _AddAccountDialog(QDialog):
         name = self._name.text().strip()
         slug = _slugify(name, "account")
         acc_id = _unique_id(slug, "acc", {a.id for a in cfg.accounts})
-        # Write the StringSession to a per-account file. The listener falls
-        # back to this file when the destination DB has no tg_session_blob
-        # yet, then mirrors it into the dest DB on first start.
-        import json
-        import os
-        from pathlib import Path as _Path
-        appdata = _Path(os.environ.get("APPDATA", str(_Path.home())))
-        sess_dir = appdata / "CopyTrades" / "accounts"
-        sess_dir.mkdir(parents=True, exist_ok=True)
-        sess_file = sess_dir / f"{acc_id}.session.txt"
-        sess_file.write_text(self._session_blob, encoding="utf-8")
-        # Persist api_id + api_hash sidecar so the "Pick channel" flow in
-        # Add Channel can reconnect Telethon for THIS account without
-        # asking the operator for credentials again. Format kept simple
-        # JSON so it's grep-able; sunset-list tracks encrypting these.
-        try:
-            creds_file = sess_dir / f"{acc_id}.creds.json"
-            creds_file.write_text(
-                json.dumps({
-                    "api_id": int(self._api_id.text().strip()),
-                    "api_hash": self._api_hash.text().strip(),
-                }),
-                encoding="utf-8",
-            )
-        except Exception:
-            pass  # listener falls back to config.TG_API_ID/HASH globals
         api_id_raw = self._api_id.text().strip()
         try:
             api_id_int = int(api_id_raw) if api_id_raw else 0
         except ValueError:
             api_id_int = 0
-        return config_v2.with_account_added(
+        # The StringSession is full access to the Telegram account, so it
+        # goes into the control store's secrets table —
+        # never a plaintext file. The listener reads it from there at
+        # startup. Must succeed: an account saved without its session
+        # can't run.
+        from src import account_secrets
+        account_secrets.set_session(acc_id, self._session_blob)
+        # api_id + api_hash beside it: the listener and the "Pick channel"
+        # flow in Add Channel both connect Telethon with them. Must
+        # succeed for the same reason.
+        account_secrets.set_api_creds(
+            acc_id, api_id_int, self._api_hash.text().strip(),
+        )
+        return app_config.with_account_added(
             cfg, account_id=acc_id, name=name,
             phone=self._phone.text().strip(),
-            session_path=str(sess_file),
+            # No session file any more — the session is keyed by account id.
+            session_path="",
             api_id=api_id_int,
             api_hash=self._api_hash.text().strip(),
+            # Becomes the default bot owner for destinations this account
+            # feeds (the setup wizard does the same).
+            tg_user_id=self._me_id,
         )
 
     # ---- Helpers --------------------------------------------------------
@@ -1672,6 +1718,7 @@ class _AddAccountDialog(QDialog):
                   self._action_btn):
             w.setEnabled(True)
         self._action_btn.setText("Connect + send code")
+        self._resend_btn.setVisible(False)
         self._phase = "basics"
 
     def _show_error(self, msg: str) -> None:
@@ -1704,22 +1751,23 @@ _BLANK_PROFILE_TEMPLATE: dict = {
 
 
 def _discover_profile_jsons() -> "list[Path]":
-    """Return every ``.json`` file under the repo's ``channels/`` dir.
+    """Return every profile ``.json`` the operator can pick: the ones
+    saved in the data folder first, then any shipped beside the code.
 
     Used by the Add Profile dialog to populate "pick existing" mode.
     Excludes ``*_draft.json`` (in-progress drafts, not real profiles)
     and ``*.bak`` (timestamped backups from the profile editor).
     """
     from pathlib import Path as _Path
-    from src.gui.services.stack_registry import BASE_DIR
+    from src.gui.services.stack_registry import BASE_DIR, profiles_dir
     out: list[_Path] = []
-    channels_dir = BASE_DIR / "channels"
-    if not channels_dir.exists():
-        return out
-    for p in sorted(channels_dir.glob("*.json")):
-        if p.stem.endswith("_draft"):
+    for channels_dir in (profiles_dir(), BASE_DIR / "channels"):
+        if not channels_dir.exists():
             continue
-        out.append(p)
+        for p in sorted(channels_dir.glob("*.json")):
+            if p.stem.endswith("_draft"):
+                continue
+            out.append(p)
     return out
 
 
@@ -1856,9 +1904,9 @@ class _AddProfileDialog(QDialog):
         else:
             # New blank mode: make sure target path won't collide.
             from pathlib import Path as _Path
-            from src.gui.services.stack_registry import BASE_DIR
+            from src.gui.services.stack_registry import profiles_dir
             slug = _slugify(name, "profile")
-            target = _Path(BASE_DIR) / "channels" / f"{slug}.json"
+            target = profiles_dir() / f"{slug}.json"
             if target.exists():
                 reply = QMessageBox.question(
                     self, "Add Profile",
@@ -1870,9 +1918,9 @@ class _AddProfileDialog(QDialog):
                     return
         self.accept()
 
-    def apply(self, cfg: ConfigV2) -> ConfigV2:
+    def apply(self, cfg: AppConfig) -> AppConfig:
         from pathlib import Path as _Path
-        from src.gui.services.stack_registry import BASE_DIR
+        from src.gui.services.stack_registry import profiles_dir
         name = self._name.text().strip()
         language = self._language.text().strip()
         symbol = self._symbol.text().strip() or "XAUUSD"
@@ -1880,7 +1928,7 @@ class _AddProfileDialog(QDialog):
             path = self._existing.currentData()
         else:
             slug = _slugify(name, "profile")
-            path_obj = _Path(BASE_DIR) / "channels" / f"{slug}.json"
+            path_obj = profiles_dir() / f"{slug}.json"
             if not path_obj.exists():
                 _write_blank_profile_json(
                     path_obj, name=name, symbol=symbol, language=language,
@@ -1888,7 +1936,7 @@ class _AddProfileDialog(QDialog):
             path = str(path_obj)
         prof_slug = _slugify(name, "profile")
         prof_id = _unique_id(prof_slug, "prof", {p.id for p in cfg.profiles})
-        return config_v2.with_profile_added(
+        return app_config.with_profile_added(
             cfg, profile_id=prof_id, name=name,
             path=path, language=language, symbol=symbol,
         )
@@ -2064,11 +2112,11 @@ class _AddDestinationDialog(QDialog):
             return
         self.accept()
 
-    def apply(self, cfg: ConfigV2) -> ConfigV2:
+    def apply(self, cfg: AppConfig) -> AppConfig:
         name = self._name.text().strip()
         slug = _slugify(name, "destination")
         dest_id = _unique_id(slug, "dest", {d.id for d in cfg.destinations})
-        return config_v2.with_destination_added(
+        return app_config.with_destination_added(
             cfg, destination_id=dest_id, name=name,
             db_path=self._resolved_db_path(),
             api_host=self._api_host.text().strip() or "127.0.0.1",
@@ -2152,11 +2200,11 @@ class _AddBotDialog(QDialog):
             return
         self.accept()
 
-    def apply(self, cfg: ConfigV2) -> ConfigV2:
+    def apply(self, cfg: AppConfig) -> AppConfig:
         name = self._name.text().strip()
         slug = _slugify(name, "bot")
         bot_id = _unique_id(slug, "bot", {b.id for b in cfg.bots})
-        return config_v2.with_bot_added(
+        return app_config.with_bot_added(
             cfg, bot_id=bot_id, name=name,
             token_setting_key=self._token_key.text().strip(),
         )

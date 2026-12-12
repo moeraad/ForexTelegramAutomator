@@ -40,25 +40,25 @@ def _backfill_destination_channel_on_startup(
 ) -> None:
     """One-shot backfill of NULL source_channel_id rows on API startup.
 
-    Looks up the v2 config; finds the Destination whose db_path matches
+    Looks up the config; finds the Destination whose db_path matches
     this process's DB; finds the (single) Route pointing at it; calls
     ``backfill_source_channel_id`` and ``backfill_route_id`` with that
     Route's channel + route ids.
 
     Skips silently when:
-      - v2 config doesn't exist (fresh install pre-migration)
+      - config doesn't exist (fresh install pre-migration)
       - No Destination matches this db_path (orphaned DB)
       - The Destination has 0 or >1 enabled Routes (ambiguous; deferred
         Step 12 / Step 11 cases — operator handles)
     """
     from pathlib import Path as _Path
-    from src import config_v2
+    from src import app_config
     from src.db import backfill_route_id, backfill_source_channel_id
 
-    cfg_path = config_v2.config_path()
-    if not config_v2.is_v2(cfg_path):
+    cfg_path = app_config.config_path()
+    if not app_config.has_app_config(cfg_path):
         return
-    cfg = config_v2.load_v2(cfg_path)
+    cfg = app_config.load_app_config(cfg_path)
     if cfg is None:
         return
     # Normalize comparison: paths may be relative or have varying separators.
@@ -94,8 +94,8 @@ def _resolve_profile_for_channel(
     different profile than the destination was configured with.
 
     Resolution flow:
-      1. Read v2 config from ``stacks_config.json`` (cached cheaply via
-         is_v2 + load_v2; the v2 reader does the heavy lifting once).
+      1. Read config from ``stacks_config.json`` (cached cheaply via
+         has_app_config + load_app_config; the v2 reader does the heavy lifting once).
       2. Find Channel by ``channel_id``.
       3. Look up its Profile by ``channel.profile_id``.
       4. Call ``get_profile_context(profile.path)`` — leverages the
@@ -103,9 +103,9 @@ def _resolve_profile_for_channel(
          restart.
 
     Returns ``fallback`` when:
-      - v2 config absent (fresh install pre-migration)
+      - config absent (fresh install pre-migration)
       - channel_id is blank (pre-Step-12 listener compat)
-      - Channel / Profile not found in v2 config
+      - Channel / Profile not found in config
       - get_profile_context fails (missing file, corrupt JSON)
 
     The fallback chain matches the Step-4 contract: when this lookup
@@ -114,12 +114,12 @@ def _resolve_profile_for_channel(
     if not channel_id:
         return fallback
     try:
-        from src import config_v2
+        from src import app_config
         from src.profile_context import get_profile_context
-        cfg_path = config_v2.config_path()
-        if not config_v2.is_v2(cfg_path):
+        cfg_path = app_config.config_path()
+        if not app_config.has_app_config(cfg_path):
             return fallback
-        cfg = config_v2.load_v2(cfg_path)
+        cfg = app_config.load_app_config(cfg_path)
         if cfg is None:
             return fallback
         channel = cfg.channel(channel_id)
@@ -139,15 +139,15 @@ def _resolve_profile_for_channel(
 
 
 def _resolve_halt_for_message(channel_id: str, route_id: str) -> bool:
-    """Return True iff the v2 config marks this channel OR route as halted.
+    """Return True iff the config marks this channel OR route as halted.
 
-    Step 15: per-channel / per-route halt. The store is the v2 config file
+    Step 15: per-channel / per-route halt. The store is the config file
     itself (``Channel.halted`` and ``Route.halted`` were carved out as
     forward-compat fields by earlier steps). mtime-cached reads via
-    ``is_v2`` / ``load_v2`` keep the hot-path cost negligible: a `stat`
+    ``has_app_config`` / ``load_app_config`` keep the hot-path cost negligible: a `stat`
     call and (on change) one JSON parse — both bounded.
 
-    Resolution is fail-open: any lookup failure (v2 config absent,
+    Resolution is fail-open: any lookup failure (config absent,
     blank ids, channel/route not found) returns False so a config glitch
     can't silently halt the entire pipeline. Halt is operator-driven and
     visible in the GUI; silent halt would be far worse than a missed
@@ -156,11 +156,11 @@ def _resolve_halt_for_message(channel_id: str, route_id: str) -> bool:
     if not channel_id and not route_id:
         return False
     try:
-        from src import config_v2
-        cfg_path = config_v2.config_path()
-        if not config_v2.is_v2(cfg_path):
+        from src import app_config
+        cfg_path = app_config.config_path()
+        if not app_config.has_app_config(cfg_path):
             return False
-        cfg = config_v2.load_v2(cfg_path)
+        cfg = app_config.load_app_config(cfg_path)
         if cfg is None:
             return False
         if channel_id:
@@ -197,9 +197,9 @@ def _run_orchestrator_for_incoming(
     has already seen success — there's no one to report a failure to here).
 
     Step 12 (aggregate routing): resolve the profile PER CHANNEL via
-    v2 config lookup, not the destination's startup-loaded default. The
+    config lookup, not the destination's startup-loaded default. The
     fallback to ``profile`` (startup-loaded) preserves the legacy
-    single-stack path when v2 config can't resolve the lookup.
+    single-stack path when config can't resolve the lookup.
 
     Day-2 cleanup: refresh the resolved profile from disk via mtime-cache
     so the operator's GUI Profile Editor save takes effect on the very
@@ -209,8 +209,8 @@ def _run_orchestrator_for_incoming(
     """
     from src.orchestrator import process_message
     # Step 15: per-channel / per-route halt. Resolved here (not inside
-    # process_message) so the halt source-of-truth (v2 config) is read at
-    # the API boundary — orchestrator stays decoupled from config_v2.
+    # process_message) so the halt source-of-truth (config) is read at
+    # the API boundary — orchestrator stays decoupled from app_config.
     halted = _resolve_halt_for_message(body.channel_id, body.route_id)
     # Step 12: per-channel profile resolution.
     profile = _resolve_profile_for_channel(body.channel_id, profile)

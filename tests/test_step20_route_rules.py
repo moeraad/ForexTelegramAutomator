@@ -21,14 +21,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src import config_v2
+from src import app_config
 from src.ai import AICallResult, AIClient
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -44,8 +44,8 @@ from src.validators import AIResponse, CloseFullAction, MoveSlBeAction, OpenActi
 # ---- schema: default values ---------------------------------------------
 
 
-def _cfg() -> ConfigV2:
-    return ConfigV2(
+def _cfg() -> AppConfig:
+    return AppConfig(
         accounts=(Account(id="a", name="A", phone="",
                           session_path="", service_name="CT-Listener-a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -73,7 +73,7 @@ def test_route_defaults_have_disabled_rules():
 # ---- with_route_rules ---------------------------------------------------
 
 
-def _cfg_with_route() -> ConfigV2:
+def _cfg_with_route() -> AppConfig:
     return with_route_added(
         _cfg(), channel_id="ch_a", destination_id="dest_x", route_id="r1",
     )
@@ -155,8 +155,8 @@ def test_save_load_round_trip_preserves_rules(tmp_path: Path):
         max_lots=0.25, allowed_action_types=("OPEN", "MOVE_SL_BE"),
         time_of_day_filter="09:00-17:00",
     )
-    config_v2.save_v2(cfg, cfg_path)
-    reloaded = config_v2.load_v2(cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
+    reloaded = app_config.load_app_config(cfg_path)
     r = reloaded.route("r1")
     assert r.max_lots == 0.25
     # allowed_action_types must come back as a tuple (immutability invariant).
@@ -286,7 +286,7 @@ def _seed_cfg_with_rules(
     allowed_action_types: tuple[str, ...] = (),
     max_lots: float = 0.0,
 ) -> None:
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="a", name="A", phone="",
                           session_path="", service_name="CT-Listener-a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -306,7 +306,7 @@ def _seed_cfg_with_rules(
     )
     cfg_path = appdata / "CopyTrades" / "stacks_config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(cfg, cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
 
 
 def test_orchestrator_drops_action_filtered_by_route_rule(

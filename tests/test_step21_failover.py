@@ -23,13 +23,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src import config_v2
+from src import app_config
 from src.ai import AICallResult, AIClient
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -49,8 +49,8 @@ from src.validators import AIResponse, OpenAction
 # ---- schema -----------------------------------------------------------
 
 
-def _cfg() -> ConfigV2:
-    return ConfigV2(
+def _cfg() -> AppConfig:
+    return AppConfig(
         accounts=(Account(id="a", name="A", phone="",
                           session_path="", service_name="CT-Listener-a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -79,7 +79,7 @@ def test_route_fallback_defaults_to_empty():
 # ---- with_route_failover ---------------------------------------------
 
 
-def _cfg_with_route() -> ConfigV2:
+def _cfg_with_route() -> AppConfig:
     return with_route_added(
         _cfg(), channel_id="ch_a", destination_id="dest_x", route_id="r1",
     )
@@ -119,21 +119,21 @@ def test_with_route_failover_rejects_circular_fallback():
 def test_save_load_round_trip_preserves_fallback(tmp_path: Path):
     cfg_path = tmp_path / "stacks_config.json"
     cfg = with_route_failover(_cfg_with_route(), "r1", "dest_y")
-    config_v2.save_v2(cfg, cfg_path)
-    reloaded = config_v2.load_v2(cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
+    reloaded = app_config.load_app_config(cfg_path)
     assert reloaded.route("r1").fallback_destination_id == "dest_y"
 
 
 # ---- _build_target_for_destination + _resolve_dispatch_for_channel ----
 
 
-def _cfg_with_two_dests_and_routes(tmp_path: Path) -> ConfigV2:
+def _cfg_with_two_dests_and_routes(tmp_path: Path) -> AppConfig:
     """Two destinations + one route ch_a → dest_x with dest_y as fallback."""
     db_x = tmp_path / "dest_x.db"
     db_y = tmp_path / "dest_y.db"
     db_x.touch()
     db_y.touch()
-    return ConfigV2(
+    return AppConfig(
         accounts=(Account(id="a", name="A", phone="",
                           session_path="", service_name="CT-Listener-a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -178,7 +178,7 @@ def test_resolve_dispatch_attaches_fallback_target(tmp_path: Path):
 def test_resolve_dispatch_omits_fallback_when_unconfigured(tmp_path: Path):
     cfg = _cfg_with_two_dests_and_routes(tmp_path)
     # Remove the fallback by replacing the route.
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=cfg.accounts, profiles=cfg.profiles,
         channels=cfg.channels, destinations=cfg.destinations,
         bots=cfg.bots,
@@ -195,7 +195,7 @@ def test_resolve_dispatch_handles_missing_fallback_destination(tmp_path: Path):
     schedules — failover just doesn't attach."""
     cfg = _cfg_with_two_dests_and_routes(tmp_path)
     # Drop dest_y from destinations to simulate a stale fallback ref.
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=cfg.accounts, profiles=cfg.profiles,
         channels=cfg.channels,
         destinations=(cfg.destinations[0],),  # only dest_x
@@ -296,7 +296,7 @@ def _make_profile(tmp_path: Path) -> ProfileContext:
 
 
 def _seed_cfg_with_route(appdata: Path, db_path: Path) -> None:
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="a", name="A", phone="",
                           session_path="", service_name="CT-Listener-a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -313,7 +313,7 @@ def _seed_cfg_with_route(appdata: Path, db_path: Path) -> None:
     )
     cfg_path = appdata / "CopyTrades" / "stacks_config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(cfg, cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
 
 
 def test_orchestrator_tags_open_payload_with_failover_from(

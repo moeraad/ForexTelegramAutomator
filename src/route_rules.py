@@ -25,7 +25,7 @@ from datetime import datetime, time, timezone
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from src.config_v2 import Route
+    from src.app_config import Route
 
 
 def _parse_time_window(window: str) -> tuple[time, time]:

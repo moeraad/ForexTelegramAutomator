@@ -19,12 +19,33 @@ def _bundled_path() -> Path:
     return Path(__file__).resolve().parent.parent / "resources" / "nssm.exe"
 
 
+def system_path() -> Path:
+    """Where nssm.exe is installed: a stable location on PATH. Services
+    are registered against THIS copy — the bundled one moves with every
+    PyInstaller layout change, which would orphan the services."""
+    import os
+    return Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nssm.exe"
+
+
+def ensure_nssm() -> Path | None:
+    """Path to a usable nssm.exe, installing the bundled copy into
+    System32 first when none is on PATH. None when that fails (an error
+    dialog has already been shown). Needs elevation to install — the
+    service-install helpers that call this already run elevated."""
+    found = shutil.which("nssm")
+    if found:
+        return Path(found)
+    if main() != 0:
+        return None
+    return system_path()
+
+
 def main() -> int:
     bundled = _bundled_path()
     if not bundled.exists():
         error("CopyTrades — NSSM install", f"bundled nssm.exe missing at {bundled}")
         return 2
-    target = Path(r"C:\Windows\System32\nssm.exe")
+    target = system_path()
     try:
         shutil.copy2(bundled, target)
     except OSError as e:

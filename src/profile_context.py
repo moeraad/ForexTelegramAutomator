@@ -33,7 +33,7 @@ class ProfileContext:
     """Everything the AI pipeline needs to interpret one channel.
 
     Attributes:
-        name: Profile identifier (the slug used in v2 config, e.g. "forex_engineer").
+        name: Profile identifier (the slug used in config, e.g. "forex_engineer").
         path: Absolute path the profile JSON was loaded from. Useful for
             logging and for refresh-on-mtime-change in a future step.
         data: Parsed JSON contents (``header``, ``vocabulary_table``,

@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import pytest
 
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -26,8 +26,8 @@ from src.config_v2 import (
 )
 
 
-def _cfg() -> ConfigV2:
-    return ConfigV2(
+def _cfg() -> AppConfig:
+    return AppConfig(
         accounts=(Account(id="acc_a", name="A", phone="",
                           session_path="", service_name="CT-Listener-acc_a"),),
         profiles=(Profile(id="prof", name="P", path="/p.json",

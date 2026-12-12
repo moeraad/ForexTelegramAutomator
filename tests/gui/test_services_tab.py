@@ -18,7 +18,7 @@ import pytest
 # many tests need an explicit v2 config dropped at the APPDATA path.
 
 
-def _write_v2_config(appdata: Path, *, accounts=(), profiles=(), destinations=(),
+def _write_config(appdata: Path, *, accounts=(), profiles=(), destinations=(),
                      bots=(), channels=(), routes=(), bindings=()):
     cfg = {
         "version": 2,
@@ -30,28 +30,32 @@ def _write_v2_config(appdata: Path, *, accounts=(), profiles=(), destinations=()
         "routes": list(routes),
         "bot_bindings": list(bindings),
     }
+    # The config lives in the control store; stacks_config.json is only an
+    # export, so go through save_app_config rather than writing the file by hand.
+    from src import app_config
     (appdata / "CopyTrades").mkdir(parents=True, exist_ok=True)
-    (appdata / "CopyTrades" / "stacks_config.json").write_text(
-        json.dumps(cfg, indent=2), encoding="utf-8",
+    app_config.save_app_config(
+        app_config._config_from_dict(cfg),
+        appdata / "CopyTrades" / "stacks_config.json",
     )
 
 
 # ---- _collect_rows -----------------------------------------------------
 
 
-def test_collect_rows_returns_error_when_no_v2_config(tmp_path, monkeypatch):
-    monkeypatch.setenv("APPDATA", str(tmp_path / "no_v2"))
-    # Clear any cached config_v2 state.
+def test_collect_rows_returns_error_when_no_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "no_config"))
+    # Clear any cached app_config state.
 
-    from src.gui.views._services_tab_v2 import _collect_rows
+    from src.gui.views._services_tab import _collect_rows
     accts, dests, bots, err = _collect_rows()
     assert accts == [] and dests == [] and bots == []
-    assert "v2 config not found" in err
+    assert "config not found" in err.lower()
 
 
 def test_collect_rows_groups_by_role(tmp_path, monkeypatch):
     db_path = tmp_path / "x.db"
-    _write_v2_config(
+    _write_config(
         tmp_path,
         accounts=[{"id": "acc_a", "name": "Forex Eng", "phone": "",
                    "session_path": "", "service_name": "CT-Listener-acc_a"}],
@@ -70,7 +74,7 @@ def test_collect_rows_groups_by_role(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("APPDATA", str(tmp_path))
 
-    from src.gui.views._services_tab_v2 import _collect_rows
+    from src.gui.views._services_tab import _collect_rows
     accts, dests, bots, err = _collect_rows()
     assert err == ""
     assert [a.service_name for a in accts] == ["CT-Listener-acc_a"]
@@ -86,7 +90,7 @@ def test_collect_rows_two_channels_one_account_two_dests(tmp_path, monkeypatch):
     2 bots. Should produce 5 rows (1 + 2 + 2)."""
     db_a = tmp_path / "a.db"
     db_b = tmp_path / "b.db"
-    _write_v2_config(
+    _write_config(
         tmp_path,
         accounts=[{"id": "acc_main", "name": "Main TG", "phone": "",
                    "session_path": "", "service_name": "CT-Listener-acc_main"}],
@@ -129,7 +133,7 @@ def test_collect_rows_two_channels_one_account_two_dests(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("APPDATA", str(tmp_path))
 
-    from src.gui.views._services_tab_v2 import _collect_rows
+    from src.gui.views._services_tab import _collect_rows
     accts, dests, bots, err = _collect_rows()
     assert err == ""
     assert len(accts) == 1, [a.service_name for a in accts]
@@ -144,7 +148,7 @@ def test_collect_rows_skips_destinations_with_no_routes(tmp_path, monkeypatch):
     the rows collector should excludes them too (otherwise the operator
     would see a row whose Install button no-ops)."""
     db_a = tmp_path / "a.db"
-    _write_v2_config(
+    _write_config(
         tmp_path,
         destinations=[{"id": "dest_a", "name": "Orphan",
                        "service_name": "CT-A-Api", "db_path": str(db_a),
@@ -153,7 +157,7 @@ def test_collect_rows_skips_destinations_with_no_routes(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("APPDATA", str(tmp_path))
 
-    from src.gui.views._services_tab_v2 import _collect_rows
+    from src.gui.views._services_tab import _collect_rows
     _, dests, _, _ = _collect_rows()
     assert dests == []
 
@@ -163,7 +167,7 @@ def test_collect_rows_skips_destinations_with_no_routes(tmp_path, monkeypatch):
 
 def test_row_widget_renders_state_badges(qapp, monkeypatch):
     """RUNNING / STOPPED / NOT INSTALLED render the right badge text."""
-    from src.gui.views._services_tab_v2 import (
+    from src.gui.views._services_tab import (
         _ServiceRow,
         _ServiceRowWidget,
     )
@@ -196,10 +200,10 @@ def test_row_widget_renders_state_badges(qapp, monkeypatch):
     assert "RUNNING" in w._state.text()
 
 
-# ---- ServicesTabV2 ----------------------------------------------------
+# ---- ServicesTab ----------------------------------------------------
 
 
-def test_services_tab_v2_builds_without_v2_config(qapp, tmp_stack, monkeypatch):
+def test_services_tab_builds_without_config(qapp, tmp_stack, monkeypatch):
     """The legacy v1 fallback path (tmp_stack uses StackEntry) still
     auto-migrates lazily, but the tab should construct without crashing
     even before that happens."""
@@ -209,19 +213,19 @@ def test_services_tab_v2_builds_without_v2_config(qapp, tmp_stack, monkeypatch):
     monkeypatch.setattr(
         "src.gui.services.nssm_client.service_running", lambda _n: False,
     )
-    from src.gui.views._services_tab_v2 import ServicesTabV2
-    tab = ServicesTabV2(tmp_stack)
+    from src.gui.views._services_tab import ServicesTab
+    tab = ServicesTab(tmp_stack)
     # Should have built three section cards.
     assert tab._accounts_section is not None
     assert tab._destinations_section is not None
     assert tab._bots_section is not None
 
 
-def test_services_tab_v2_topology_label_reflects_counts(
+def test_services_tab_topology_label_reflects_counts(
     qapp, tmp_path, monkeypatch,
 ):
     db_a = tmp_path / "a.db"
-    _write_v2_config(
+    _write_config(
         tmp_path,
         accounts=[{"id": "acc_a", "name": "A", "phone": "", "session_path": "",
                    "service_name": "CT-Listener-acc_a"}],
@@ -267,8 +271,8 @@ def test_services_tab_v2_topology_label_reflects_counts(
         def api_url(self) -> str:
             return "http://127.0.0.1:8765"
 
-    from src.gui.views._services_tab_v2 import ServicesTabV2
-    tab = ServicesTabV2(_S())
+    from src.gui.views._services_tab import ServicesTab
+    tab = ServicesTab(_S())
     # Topology should mention 1 account / 1 destination / 1 bot.
     text = tab._topology.text()
     assert "1</b> account" in text

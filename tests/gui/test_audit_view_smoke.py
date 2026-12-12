@@ -10,13 +10,13 @@ import json
 import sqlite3
 from pathlib import Path
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -31,8 +31,8 @@ def _make_dest_db(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _baseline_cfg(db_path: Path) -> ConfigV2:
-    return ConfigV2(
+def _baseline_cfg(db_path: Path) -> AppConfig:
+    return AppConfig(
         accounts=(Account(
             id="acc_a", name="P", phone="",
             session_path="x.session", service_name="CT-Listener-acc_a",
@@ -100,7 +100,7 @@ def test_audit_view_search_renders_results(
     )
     conn.commit()
 
-    config_v2.save_v2(_baseline_cfg(db_path))
+    app_config.save_app_config(_baseline_cfg(db_path))
 
     from src.gui.views.audit_view import AuditView
     view = AuditView(tmp_stack)

@@ -653,49 +653,14 @@ def _embed_one(text: str) -> list[float] | None:
     return vecs[0]
 
 
-def _probe_openai_key_dpapi(db_path: "Path | None") -> str:
-    """Return a human-readable diagnostic if `openai_api_key` exists
-    in the given DB but can't be DPAPI-decrypted by this session.
-    Returns "" when the key is simply absent (caller falls back to the
-    generic "no key" message). Used by the Test pane to distinguish
-    "never saved" from "saved but unreadable" — those need different
-    remediations."""
-    if db_path is None:
-        return ""
-    try:
-        from src import db_settings
-        raw = db_settings._read_raw(db_path, "openai_api_key")
-    except Exception:  # noqa: BLE001
-        return ""
-    if not raw:
-        return ""
-    try:
-        from src.secret_box import decrypt
-        if decrypt(raw):
-            # Decryptable — caller's _resolve_openai_key would have
-            # returned a value already; reaching here means something
-            # else is off, not a DPAPI problem.
-            return ""
-    except OSError:
-        return (
-            f"openai_api_key exists in {db_path.name} but this Windows "
-            f"session can't decrypt it (DPAPI rejected the ciphertext). "
-            f"Most likely the key was saved under a different security "
-            f"context (different user, password reset, machine restore). "
-            f"Open Settings → Tuning and re-enter the OpenAI API key to "
-            f"re-encrypt it under this session."
-        )
-    return ""
-
-
 def _resolve_openai_key(db_path: "Path | None" = None) -> str:
     """Resolve the OpenAI API key for embedding calls.
 
     Source precedence (matches what an operator naturally expects):
       1. `OPENAI_API_KEY` env var — convenient for ad-hoc CLI runs
          and for harnesses that explicitly export it.
-      2. The supplied `db_path` (if any) — directly reads + DPAPI-
-         decrypts `openai_api_key` from that DB. Used by the GUI's
+      2. The supplied `db_path` (if any) — reads `openai_api_key`
+         from that DB. Used by the GUI's
          Test pane so the matcher checks the ACTIVE stack's DB, not
          the GUI process's default `config.DB_PATH`.
       3. `config.OPENAI_API_KEY` — the live listener path's source of
@@ -712,21 +677,7 @@ def _resolve_openai_key(db_path: "Path | None" = None) -> str:
             v = db_settings.get_str(db_path, "openai_api_key", "")
             if v:
                 return v
-        except OSError as e:
-            # DPAPI decrypt failure — most common cause is a key
-            # saved under a different security context (e.g., user
-            # password change broke the credential chain, or stack
-            # DB was restored from backup on another machine). The
-            # ciphertext is intact but unreadable; only a re-save
-            # via Settings restores access. Log at WARNING so the
-            # operator sees it once on first match attempt.
-            log.warning(
-                "trigger_match: openai_api_key in %s is unreadable by this "
-                "session (DPAPI: %s). Re-enter the key in Settings → Tuning "
-                "to re-encrypt under the current Windows context.",
-                db_path, e,
-            )
-        except Exception as e:  # noqa: BLE001 — other failures must not raise
+        except Exception as e:  # noqa: BLE001 — a failed read must not raise
             log.warning("trigger_match: openai_api_key read failed: %s", e)
     try:
         from src import config
@@ -1134,17 +1085,10 @@ def test_match(
     layer2_note = ""
     layer2_available = False
     if not _resolve_openai_key(db_path):
-        # Distinguish "no key anywhere" from "key exists but DPAPI
-        # refused it" — the second case requires the operator to
-        # re-enter the key, not save a new one for the first time.
-        dpapi_diagnostic = _probe_openai_key_dpapi(db_path)
-        if dpapi_diagnostic:
-            layer2_note = dpapi_diagnostic
-        else:
-            layer2_note = (
-                "No OpenAI key — set OPENAI_API_KEY in the env or save one "
-                "via Settings to enable the embedding layer."
-            )
+        layer2_note = (
+            "No OpenAI key — set OPENAI_API_KEY in the env or save one "
+            "via Settings to enable the embedding layer."
+        )
     else:
         try:
             from openai import OpenAI  # noqa: F401  — availability probe only

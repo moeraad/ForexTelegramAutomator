@@ -362,13 +362,13 @@ class ProfileView(QWidget):
     def _profiles_for_active_destination(self) -> list[str]:
         """Profile names reachable through routes hitting the active dest.
 
-        Returns [] when v2 config can't be read — caller falls back to
+        Returns [] when config can't be read — caller falls back to
         the global profile list so the picker still works on legacy
         single-stack installs.
         """
         try:
-            from src import config_v2
-            cfg = config_v2.load_v2(config_v2.config_path())
+            from src import app_config
+            cfg = app_config.load_app_config(app_config.config_path())
             if cfg is None:
                 return []
         except Exception:
@@ -430,56 +430,16 @@ class ProfileView(QWidget):
     def _active_profile_path(self) -> Path:
         """Resolve the active profile's JSON path.
 
-        Priority:
-          1. v2 Profile entity matching ``_active_profile_name`` (path
-             is operator-set in V2 Config).
-             - If that absolute path doesn't exist on this machine
-               (config was copied between PCs / installs / users), fall
-               back to the same-basename file under the runtime bundle
-               (``BASE_DIR/channels/<basename>``) or APPDATA.
-          2. Legacy lookup via ``profile_io.profile_path`` (APPDATA
-             stack folder + ``channels/<name>.json`` fallback).
+        ``profile_io.profile_path`` owns the lookup (config Profile
+        entity first, then the legacy per-stack locations) — the SAME
+        function Save and the Triggers tab write through, so the editor
+        never reads one file and writes another.
 
         Decoupled from ``self._stack.profile_path`` so the picker can
         switch independently of the current stack.
         """
-        try:
-            from src import config_v2
-            cfg = config_v2.load_v2(config_v2.config_path())
-            if cfg is not None:
-                for p in cfg.profiles:
-                    if p.name == self._active_profile_name and p.path:
-                        recorded = Path(p.path)
-                        if recorded.exists():
-                            return recorded
-                        # Recorded path is stale (different machine /
-                        # install / user) — match the basename against
-                        # locations that actually exist on THIS machine.
-                        return self._resolve_profile_by_basename(
-                            recorded.name,
-                        ) or recorded
-        except Exception:
-            pass
         from src.gui.services import profile_io
         return profile_io.profile_path(self._active_profile_name)
-
-    def _resolve_profile_by_basename(self, basename: str) -> Path | None:
-        """Find ``basename`` under the runtime bundle / APPDATA channels.
-
-        Used when the v2 Profile.path was recorded on a different
-        machine and references a path that doesn't exist here.
-        """
-        import os
-        from src.config import BASE_DIR
-        candidates = [
-            BASE_DIR / "channels" / basename,
-            Path(os.environ.get("APPDATA", "")) / "CopyTrades" / "channels" / basename
-            if os.environ.get("APPDATA") else None,
-        ]
-        for c in candidates:
-            if c is not None and c.exists():
-                return c
-        return None
 
     def _load_from_disk(self) -> None:
         path = self._active_profile_path()
@@ -490,7 +450,7 @@ class ProfileView(QWidget):
         )
         self._meta_label.setText(f"file: {path}")
         if not path.exists():
-            self._render_error(f"profile file not found: {path}")
+            self._render_missing(path)
             return
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -530,6 +490,63 @@ class ProfileView(QWidget):
         lbl.setWordWrap(True)
         self._content_layout.addWidget(lbl)
         self._content_layout.addStretch()
+
+    def _render_missing(self, path: Path) -> None:
+        """The profile's file is not on disk: say so and offer to create
+        it there, instead of a dead-end error. Happens for a profile
+        whose file was lost (older builds kept it in the install folder,
+        which an upgrade replaces) or never written."""
+        self._clear_content()
+        lbl = QLabel(
+            f"profile file not found: {path}\n\n"
+            "Create a blank profile here to fill it in, or use "
+            "Generate → From history to build one from the channel."
+        )
+        lbl.setStyleSheet("color: #ef5350; padding: 32px 32px 12px 32px;")
+        lbl.setWordWrap(True)
+        lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._content_layout.addWidget(lbl)
+        row = QHBoxLayout()
+        row.setContentsMargins(32, 0, 32, 0)
+        btn = QPushButton("Create blank profile")
+        btn.setObjectName("createBlankProfile")
+        btn.clicked.connect(lambda: self._create_blank_profile(path))
+        row.addWidget(btn)
+        row.addStretch()
+        holder = QWidget()
+        holder.setLayout(row)
+        self._content_layout.addWidget(holder)
+        self._content_layout.addStretch()
+
+    def _create_blank_profile(self, path: Path) -> None:
+        """Write the blank template at ``path`` (never over an existing
+        file), seeded from the config's Profile entity, then load it."""
+        if not path.exists():
+            symbol, language = "XAUUSD", ""
+            try:
+                from src import app_config
+                cfg = app_config.load_app_config(app_config.config_path())
+                for p in (cfg.profiles if cfg is not None else ()):
+                    if p.name == self._active_profile_name:
+                        symbol, language = p.symbol or symbol, p.language
+                        break
+            except Exception:
+                pass
+            from src.gui.views.config_view import _write_blank_profile_json
+            try:
+                _write_blank_profile_json(
+                    path, name=self._active_profile_name,
+                    symbol=symbol, language=language,
+                )
+            except OSError as e:
+                QMessageBox.critical(self, "Create profile failed", str(e))
+                return
+        self._load_from_disk()
+        if hasattr(self, "_triggers_tab") and hasattr(self._triggers_tab, "reload"):
+            try:
+                self._triggers_tab.reload()
+            except Exception:
+                pass
 
     def _clear_content(self) -> None:
         while self._content_layout.count() > 0:

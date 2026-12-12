@@ -9,7 +9,7 @@ Validates the halt-at-API-boundary design:
   - Halt is per-channel AND per-route (either short-circuits)
   - Halt persists across config reloads (file-backed)
   - GUI helpers ``with_channel_halted`` / ``with_route_halted`` produce
-    new ``ConfigV2`` instances without touching the originals
+    new ``AppConfig`` instances without touching the originals
 
 The store is the v2 config file itself — ``Channel.halted`` and
 ``Route.halted`` carved out as forward-compat fields by Steps 1/9. No
@@ -24,16 +24,16 @@ from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 
-from src import config, config_v2
+from src import config, app_config
 from src.ai import AICallResult, AIClient
 from src.api import build_app
 from src.api_helpers import _resolve_halt_for_message
-from src.config_v2 import (
+from src.app_config import (
     Account,
     Bot,
     BotBinding,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
@@ -48,8 +48,8 @@ from src.validators import AIResponse, OpenAction
 # ---- with_channel_halted / with_route_halted: pure transforms ------------
 
 
-def _minimal_cfg() -> ConfigV2:
-    return ConfigV2(
+def _minimal_cfg() -> AppConfig:
+    return AppConfig(
         accounts=(Account(
             id="acc_primary", name="P", phone="",
             session_path="", service_name="CT-Listener-acc_primary",
@@ -104,10 +104,10 @@ def test_with_route_halted_raises_on_unknown_id():
 # ---- _resolve_halt_for_message: backend resolution -----------------------
 
 
-def _write_cfg(appdata: Path, cfg: ConfigV2) -> Path:
+def _write_cfg(appdata: Path, cfg: AppConfig) -> Path:
     cfg_path = appdata / "CopyTrades" / "stacks_config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    config_v2.save_v2(cfg, cfg_path)
+    app_config.save_app_config(cfg, cfg_path)
     return cfg_path
 
 
@@ -115,7 +115,7 @@ def test_resolver_returns_false_when_blank_ids():
     assert _resolve_halt_for_message("", "") is False
 
 
-def test_resolver_returns_false_when_v2_absent(monkeypatch, tmp_path: Path):
+def test_resolver_returns_false_when_config_absent(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("APPDATA", str(tmp_path / "no-appdata"))
     assert _resolve_halt_for_message("ch_a", "route_a") is False
 
@@ -159,7 +159,7 @@ def test_resolver_picks_up_config_change_via_mtime_reload(
 ):
     """Halt persists across config-file rewrites without an API restart.
 
-    The resolver reads via ``is_v2``/``load_v2`` which respects the
+    The resolver reads via ``has_app_config``/``load_app_config`` which respects the
     underlying file's mtime — so flipping halt on disk takes effect on
     the next message (no service restart needed).
     """
@@ -167,12 +167,12 @@ def test_resolver_picks_up_config_change_via_mtime_reload(
     cfg_path = _write_cfg(tmp_path / "appdata", _minimal_cfg())
     assert _resolve_halt_for_message("ch_a", "route_a") is False
     # Operator flips halt via the GUI (which calls with_channel_halted
-    # + save_v2 — exact pathway exercised here).
+    # + save_app_config — exact pathway exercised here).
     halted_cfg = with_channel_halted(_minimal_cfg(), "ch_a", True)
     # Bump mtime to be safe on file systems with low timestamp resolution.
     import time
     time.sleep(0.01)
-    config_v2.save_v2(halted_cfg, cfg_path)
+    app_config.save_app_config(halted_cfg, cfg_path)
     assert _resolve_halt_for_message("ch_a", "route_a") is True
 
 
@@ -258,7 +258,7 @@ def _full_cfg(tmp_path: Path) -> tuple[Path, Path]:
     profile_path = appdata / "CopyTrades" / "profiles" / "main.json"
     _make_profile_json(profile_path)
 
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(
             id="acc_primary", name="P", phone="",
             session_path="", service_name="CT-Listener-acc_primary",
@@ -374,7 +374,7 @@ def test_post_incoming_message_skips_orchestrator_for_halted_route(
     profile_path = appdata / "CopyTrades" / "profiles" / "main.json"
     _make_profile_json(profile_path)
 
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(
             id="acc_primary", name="P", phone="",
             session_path="", service_name="CT-Listener-acc_primary",

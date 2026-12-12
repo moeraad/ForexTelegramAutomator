@@ -1,6 +1,6 @@
-"""Derive the full v2 NSSM-service spec from a ``ConfigV2``.
+"""Derive the full v2 NSSM-service spec from a ``AppConfig``.
 
-Phase-3 v2 cleanup: bootstrap now iterates v2 entities directly instead
+Phase-3 v2 cleanup: bootstrap now iterates config entities directly instead
 of going through the per-stack 1:1:1 ``service_names`` shim. Each
 Destination, Bot, and Account contributes one service:
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Iterable, TypedDict
 
-from src.config_v2 import ConfigV2
+from src.app_config import AppConfig
 
 
 class ServiceSpecEntry(TypedDict):
@@ -27,12 +27,12 @@ class ServiceSpecEntry(TypedDict):
     account_id: str
 
 
-def derive_v2_service_spec(cfg: ConfigV2) -> list[ServiceSpecEntry]:
-    """Build the full N-service spec to install for this v2 config.
+def derive_service_spec(cfg: AppConfig) -> list[ServiceSpecEntry]:
+    """Build the full N-service spec to install for this config.
 
     Order: APIs (one per destination), then bots, then listeners. The
     elevated helper installs them in argv order; APIs-first means the
-    bot-startup checks (``has_v2_binding_for_destination``) work before
+    bot-startup checks (``has_binding_for_destination``) work before
     the listener is ready to dispatch.
 
     Skips:

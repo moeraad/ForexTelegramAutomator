@@ -161,7 +161,7 @@ def test_journal_model_renders_channel_dash_for_legacy_row(qapp):
     assert model.data(idx, Qt.ItemDataRole.DisplayRole) == "—"
 
 
-def test_journal_model_renders_channel_id_when_v2_missing(qapp, monkeypatch, tmp_path):
+def test_journal_model_renders_channel_id_when_config_missing(qapp, monkeypatch, tmp_path):
     """Tagged row + no v2 config → raw id is shown."""
     from PySide6.QtCore import Qt
     from src.gui.models.actions_model import clear_channel_name_cache

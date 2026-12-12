@@ -142,7 +142,7 @@ def test_replay_model_renders_dash_for_legacy(qapp):
     assert model.data(idx, Qt.ItemDataRole.DisplayRole) == "—"
 
 
-def test_replay_model_renders_raw_id_when_v2_missing(
+def test_replay_model_renders_raw_id_when_config_missing(
     qapp, monkeypatch, tmp_path,
 ):
     from PySide6.QtCore import Qt

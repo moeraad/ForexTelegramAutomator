@@ -9,20 +9,20 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 
-from src import config_v2
-from src.config_v2 import (
+from src import app_config
+from src.app_config import (
     Account,
     Bot,
     Channel,
-    ConfigV2,
+    AppConfig,
     Destination,
     Profile,
     Route,
 )
 
 
-def _cfg() -> ConfigV2:
-    return ConfigV2(
+def _cfg() -> AppConfig:
+    return AppConfig(
         accounts=(Account(id="acc_a", name="A", phone="",
                           session_path="x.session",
                           service_name="CT-Listener-acc_a"),),
@@ -109,14 +109,14 @@ def test_dialog_all_action_types_checked_collapses_to_empty(qapp):
 def test_dialog_preserves_existing_values_on_open(qapp):
     """Open dialog on a route with pre-existing rules → fields reflect them."""
     from src.gui.views.routes_matrix_view import _EditRouteRulesDialog
-    cfg = config_v2.with_route_rules(
+    cfg = app_config.with_route_rules(
         _cfg(), "r1",
         max_lots=0.25, min_account_balance=500.0,
         skip_if_drawdown_pct=10.0,
         allowed_action_types=("OPEN",),
         time_of_day_filter="09:00-17:00",
     )
-    cfg = config_v2.with_route_failover(cfg, "r1", "dest_y")
+    cfg = app_config.with_route_failover(cfg, "r1", "dest_y")
     dlg = _EditRouteRulesDialog(cfg, "r1")
     qapp.processEvents()
     assert dlg._max_lots.value() == 0.25
@@ -141,7 +141,7 @@ def test_dialog_unknown_route_raises_at_construction(qapp):
 
 def test_rules_tooltip_summarises_set_fields():
     from src.gui.views.routes_matrix_view import _rules_tooltip
-    cfg = config_v2.with_route_rules(
+    cfg = app_config.with_route_rules(
         _cfg(), "r1", max_lots=0.5, time_of_day_filter="08:00-20:00",
     )
     tip = _rules_tooltip(cfg.route("r1"))

@@ -15,7 +15,7 @@ _HELPERS = {
     # Phase-3 v2 cleanup: entity-driven install (replaces the per-stack
     # 1:1:1 path). The legacy ``bootstrap_services_install`` is kept
     # for the per-stack Settings button until Phase 4.
-    "bootstrap_v2_install": "src.gui.helpers.bootstrap_v2_install",
+    "bootstrap_config_install": "src.gui.helpers.bootstrap_config_install",
 }
 
 
@@ -29,7 +29,7 @@ def _run_helper(name: str, rest: list[str]) -> int:
         if name in (
             "bootstrap_services_install",
             "bootstrap_services_uninstall",
-            "bootstrap_v2_install",
+            "bootstrap_config_install",
         ):
             return int(mod.main(rest))
         return int(mod.main())

@@ -109,3 +109,51 @@ def test_rebind_resets_picker_to_new_stack(
     qapp.processEvents()
     assert view._active_profile_name == "beta"
     view.close()
+
+
+# ---- profile recorded in the config ----------------------------------------
+
+def _config_with_profile(appdata: Path, name: str, path: Path) -> None:
+    from src import app_config
+    from src.app_config import AppConfig, Profile
+    app_config.save_app_config(
+        AppConfig(profiles=(Profile(id="prof_x", name=name, path=str(path),
+                                    language="en", symbol="XAUUSD"),)),
+        appdata / "CopyTrades" / "stacks_config.json",
+    )
+
+
+def test_missing_profile_file_can_be_created_and_saved_in_place(
+    qapp, qtbot, tmp_stack, tmp_path, monkeypatch,
+):
+    """Regression: the config named a profile file inside the install
+    folder that an upgrade had deleted. The editor dead-ended on "profile
+    file not found"; and Save wrote a different file than the one loaded."""
+    from dataclasses import replace as _replace
+    from PySide6.QtWidgets import QMessageBox, QPushButton
+    from src.gui.views.profile_view import ProfileView
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    appdata = tmp_path / "appdata"
+    lost = tmp_path / "Local" / "CopyTrades" / "_internal" / "channels" / "hadi_forex.json"
+    _config_with_profile(appdata, "Hadi Forex", lost)
+    target = appdata / "CopyTrades" / "channels" / "hadi_forex.json"
+
+    view = ProfileView(_replace(tmp_stack, name="Hadi Forex"))
+    qtbot.addWidget(view)
+    assert view._active_profile_path() == target
+    assert not target.exists()
+    btn = view.findChild(QPushButton, "createBlankProfile")
+    assert btn is not None
+
+    btn.click()
+    qapp.processEvents()
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data["name"] == "Hadi Forex" and data["language"] == "en"
+    assert "header" in view._editors
+
+    # Save writes the SAME file the editor loaded.
+    view._editors["header"].setPlainText("H")
+    view._save()
+    assert json.loads(target.read_text(encoding="utf-8"))["header"] == "H"
+    assert not (appdata / "CopyTrades" / "Hadi Forex" / "profile.json").exists()
+    view.close()

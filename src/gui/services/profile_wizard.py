@@ -18,7 +18,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from src import ai_discovery, db_settings, prefilter, secret_box
+from src import ai_discovery, db_settings, prefilter
 from src.gui.services.stack_registry import Stack
 
 
@@ -97,54 +97,19 @@ def _resolve_telethon_credentials(
 ) -> tuple[int, str, str]:
     """Resolve (api_id, api_hash, session_blob) for the wizard's pipeline.
 
-    Two paths, in order:
+    Looks up the account whose channel routes to this destination and
+    reads its credentials from the control store (written by Add Account
+    or the setup wizard).
 
-      1. Legacy / wizard-installed: ``db_settings`` on this destination's
-         DB (the Setup wizard wrote them there).
-      2. v2 Add Account sidecar files: walks the v2 config to find the
-         account whose channels route to this destination, then reads
-         ``%APPDATA%/CopyTrades/accounts/<acc>.creds.json`` +
-         ``.session.txt``. This is the path for accounts created via
-         the v2 Add Account dialog where the dest DB is still empty.
-
-    Raises ``RuntimeError`` with an operator-friendly hint when neither
-    path resolves a complete triple.
+    Raises ``RuntimeError`` with an operator-friendly hint when no
+    complete triple is available.
     """
-    api_id = db_settings.get_int(db_path, "tg_api_id", 0)
-    api_hash = db_settings.get_str(db_path, "tg_api_hash", "")
-    session_blob = db_settings.get_str(db_path, "tg_session_blob", "")
-    if api_id and api_hash and session_blob:
-        return api_id, api_hash, session_blob
-    # Fall back to v2 sidecar via the same resolver Add Channel uses.
-    try:
-        from src import config_v2
-        from src.gui.services.account_credentials import (
-            load_account_credentials,
-        )
-        cfg = config_v2.load_v2(config_v2.config_path())
-        if cfg is not None:
-            target = db_path.resolve()
-            dest = next(
-                (d for d in cfg.destinations
-                 if d.db_path and Path(d.db_path).resolve() == target),
-                None,
-            )
-            if dest is not None:
-                for ch in cfg.channels:
-                    if any(
-                        r.destination_id == dest.id and r.channel_id == ch.id
-                        for r in cfg.routes
-                    ):
-                        acct = cfg.account(ch.account_id)
-                        if acct is None:
-                            continue
-                        creds = load_account_credentials(cfg, acct)
-                        if creds is not None:
-                            return (
-                                creds.api_id, creds.api_hash, creds.session_blob,
-                            )
-    except Exception:
-        pass
+    from src.gui.services.account_credentials import (
+        load_credentials_for_destination_db,
+    )
+    creds = load_credentials_for_destination_db(db_path)
+    if creds is not None:
+        return creds.api_id, creds.api_hash, creds.session_blob
     raise RuntimeError(
         "Telegram credentials missing — finish Add Account for this channel "
         "(or run the Setup wizard) before generating from channel history."
@@ -257,8 +222,8 @@ class ProfileWizardWorker(QThread):
         if not chat_id:
             raise RuntimeError(
                 "No channel selected. The destination has no channels "
-                "routing to it AND tg_watched_chat_id is empty. Use V2 "
-                "Config → Channels to add one, then retry."
+                "routing to it AND tg_watched_chat_id is empty. Use the "
+                "Config screen → Channels to add one, then retry."
             )
         self.stage_changed.emit("fetch")
         msgs = asyncio.run(

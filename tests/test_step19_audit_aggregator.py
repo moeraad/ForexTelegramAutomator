@@ -327,26 +327,26 @@ def test_text_query_with_special_chars_handled_safely(tmp_path: Path):
     assert len(result[0].messages) == 1
 
 
-# ---- destinations_from_v2_config helper ----------------------------------
+# ---- destinations_from_config helper ----------------------------------
 
 
-def test_destinations_from_v2_config_returns_empty_when_no_config(
+def test_destinations_from_config_returns_empty_when_no_config(
     monkeypatch, tmp_path: Path,
 ):
     monkeypatch.setenv("APPDATA", str(tmp_path / "no-appdata"))
-    from src.gui.services.audit_aggregator import destinations_from_v2_config
-    assert destinations_from_v2_config() == ()
+    from src.gui.services.audit_aggregator import destinations_from_config
+    assert destinations_from_config() == ()
 
 
-def test_destinations_from_v2_config_pulls_dests_from_cfg(
+def test_destinations_from_config_pulls_dests_from_cfg(
     monkeypatch, tmp_path: Path,
 ):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    from src import config_v2
-    from src.config_v2 import (
-        Account, Bot, Channel, ConfigV2, Destination, Profile, Route,
+    from src import app_config
+    from src.app_config import (
+        Account, Bot, Channel, AppConfig, Destination, Profile, Route,
     )
-    cfg = ConfigV2(
+    cfg = AppConfig(
         accounts=(Account(id="a", name="A", phone="", session_path="",
                           service_name="CT-Listener-a"),),
         profiles=(Profile(id="p", name="P", path="/p.json",
@@ -365,9 +365,9 @@ def test_destinations_from_v2_config_pulls_dests_from_cfg(
                   service_name="CT-Bot-B"),),
         routes=(Route(id="r", channel_id="ch", destination_id="dest_a"),),
     )
-    config_v2.save_v2(cfg)
+    app_config.save_app_config(cfg)
 
-    from src.gui.services.audit_aggregator import destinations_from_v2_config
-    dests = destinations_from_v2_config()
+    from src.gui.services.audit_aggregator import destinations_from_config
+    dests = destinations_from_config()
     assert len(dests) == 2
     assert {d[0] for d in dests} == {"dest_a", "dest_b"}

@@ -1,16 +1,22 @@
 """v2 multi-channel / multi-destination configuration.
 
 Defines the seven first-class entities (Account, Profile, Channel, Destination,
-Bot, Route, BotBinding) plus the ``ConfigV2`` container with lookup helpers and
+Bot, Route, BotBinding) plus the ``AppConfig`` container with lookup helpers and
 JSON load/save.
 
 See ``docs/plans/2026-05-23-multi-channel-routing.md`` for the architectural
 context. This module is the foundation laid in Step 1; subsequent steps build
 on top of it.
 
-The on-disk format lives at ``%APPDATA%/CopyTrades/stacks_config.json`` (same
-path as v1). A ``"version": 2`` field at the top distinguishes the formats so
-the loader can route old files through the migration shim.
+Storage. The config lives in the control store — ``control.db`` (see
+``src.control_store``) in ``%APPDATA%/CopyTrades`` — written
+transactionally, with ``Account.api_hash`` kept in its secrets
+table and re-attached on load.
+
+Callers still pass (or default to) the ``stacks_config.json`` path: it
+identifies the folder, and that file is a secret-free, read-only EXPORT
+rewritten on every save for humans and backups. It is never read back —
+hand edits to it are ignored.
 """
 from __future__ import annotations
 
@@ -38,7 +44,7 @@ class Account:
     access is permitted only on paths that must round-trip the actual
     value back to Telegram (Telethon auth).
 
-    Full encryption-at-rest for plaintext phones in v2 config is tracked
+    Full encryption-at-rest for plaintext phones in config is tracked
     in ``docs/plans/sunset-list.md`` as a deferred migration.
     """
     id: str
@@ -48,11 +54,15 @@ class Account:
     service_name: str
     # Telethon API credentials — from my.telegram.org. Optional in v2
     # config (default 0/"" so existing rows still load); fully required
-    # to actually run the listener. When set, services auto-sync them to
-    # the destination DB's tg_api_id / tg_api_hash settings so the
-    # listener has them on startup without the operator pasting twice.
+    # to actually run the listener. Stored in the control store's
+    # secrets table (see src/account_secrets.py), which is where the
+    # listener reads them at startup.
     api_id: int = 0
     api_hash: str = ""
+    # The signed-in Telegram user's numeric id, captured by Add Account.
+    # Used as the default bot owner (who the bot DMs) for destinations
+    # this account feeds — see config_db_sync. 0 = not known.
+    tg_user_id: int = 0
 
     def phone_display(self, *, redact: bool = True) -> str:
         """Human-friendly phone string with optional PII redaction.
@@ -227,8 +237,8 @@ class BotBinding:
 
 
 @dataclass(frozen=True)
-class ConfigV2:
-    """In-memory representation of the v2 config file.
+class AppConfig:
+    """In-memory representation of the config file.
 
     Tuples (not lists) so the whole object is hashable / immutable. Mutate
     via ``dataclasses.replace`` or by rebuilding tuples.
@@ -364,31 +374,34 @@ class ConfigV2:
 
 
 def config_path() -> Path:
-    """Location of the v2 (and v1) config file on disk."""
+    """Location of the config export on disk (identifies the data folder)."""
     appdata = os.environ.get("APPDATA", str(Path.home()))
     return Path(appdata) / "CopyTrades" / "stacks_config.json"
 
 
-def is_v2(path: Path | None = None) -> bool:
-    """Quick check: does the file at ``path`` declare ``"version": 2``?"""
+def init_control_store(path: Path | None = None) -> bool:
+    """Seed an empty config on first run. No-op (False) if one exists."""
     p = path or config_path()
-    if not p.exists():
+    if has_app_config(p):
         return False
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return False
-    return isinstance(data, dict) and data.get("version") == CONFIG_VERSION
+    _save_control(AppConfig(), p)
+    return True
+
+
+def has_app_config(path: Path | None = None) -> bool:
+    """Is there a saved config for ``path``'s folder?"""
+    from src import control_store
+    return control_store.has_config((path or config_path()).parent)
 
 
 def with_channel_halted(
-    cfg: ConfigV2, channel_id: str, halted: bool,
-) -> ConfigV2:
-    """Pure transform: return a new ``ConfigV2`` with ``Channel.halted`` flipped.
+    cfg: AppConfig, channel_id: str, halted: bool,
+) -> AppConfig:
+    """Pure transform: return a new ``AppConfig`` with ``Channel.halted`` flipped.
 
     Step 15: halt is per-channel (orchestrator skips action emission for
     any message tagged with this channel_id, regardless of route). The
-    operator-facing call is in v2_config_view; this function isolates
+    operator-facing call is in config_view; this function isolates
     the transform so it's trivially testable.
 
     Raises ValueError when the channel id isn't in the config.
@@ -404,9 +417,9 @@ def with_channel_halted(
 
 
 def with_route_halted(
-    cfg: ConfigV2, route_id: str, halted: bool,
-) -> ConfigV2:
-    """Pure transform: return a new ``ConfigV2`` with ``Route.halted`` flipped.
+    cfg: AppConfig, route_id: str, halted: bool,
+) -> AppConfig:
+    """Pure transform: return a new ``AppConfig`` with ``Route.halted`` flipped.
 
     Step 15: halt is also per-route — useful for mirror setups where one
     leg (e.g. demo destination) should pause without halting the channel
@@ -426,7 +439,7 @@ def with_route_halted(
 
 
 def with_account_added(
-    cfg: ConfigV2, *,
+    cfg: AppConfig, *,
     account_id: str,
     name: str,
     phone: str = "",
@@ -434,7 +447,8 @@ def with_account_added(
     service_name: str = "",
     api_id: int = 0,
     api_hash: str = "",
-) -> ConfigV2:
+    tg_user_id: int = 0,
+) -> AppConfig:
     """Pure transform: append a new ``Account`` to ``cfg``.
 
     Operator-facing Telethon auth (logging in the phone number, accepting
@@ -453,19 +467,19 @@ def with_account_added(
     new_account = Account(
         id=account_id, name=name, phone=phone,
         session_path=session_path, service_name=svc,
-        api_id=api_id, api_hash=api_hash,
+        api_id=api_id, api_hash=api_hash, tg_user_id=int(tg_user_id or 0),
     )
     return replace(cfg, accounts=cfg.accounts + (new_account,))
 
 
 def with_profile_added(
-    cfg: ConfigV2, *,
+    cfg: AppConfig, *,
     profile_id: str,
     name: str,
     path: str,
     language: str = "",
     symbol: str = "",
-) -> ConfigV2:
+) -> AppConfig:
     """Pure transform: append a new ``Profile`` to ``cfg``.
 
     ``path`` points at the JSON file the AI prompt is loaded from.
@@ -490,7 +504,7 @@ def with_profile_added(
 
 
 def with_destination_added(
-    cfg: ConfigV2, *,
+    cfg: AppConfig, *,
     destination_id: str,
     name: str,
     db_path: str,
@@ -498,7 +512,7 @@ def with_destination_added(
     api_port: int = 8765,
     service_name: str = "",
     mt5_label: str = "",
-) -> ConfigV2:
+) -> AppConfig:
     """Pure transform: append a new ``Destination`` to ``cfg``.
 
     The DB file itself isn't created here — the API process will
@@ -539,17 +553,17 @@ def with_destination_added(
 
 
 def with_bot_added(
-    cfg: ConfigV2, *,
+    cfg: AppConfig, *,
     bot_id: str,
     name: str,
     token_setting_key: str,
     service_name: str = "",
-) -> ConfigV2:
+) -> AppConfig:
     """Pure transform: append a new ``Bot`` to ``cfg``.
 
     The actual Telegram bot token is stored separately in each
     destination's ``settings`` table under ``token_setting_key`` (never
-    in the v2 config file). This transform just records the reference;
+    in the config file). This transform just records the reference;
     operator pastes the token via the Settings flow (or hand-inserts
     into the DB) afterwards.
 
@@ -562,7 +576,7 @@ def with_bot_added(
     if not token_setting_key:
         raise ValueError(
             "token_setting_key is required (the settings-table key under "
-            "which each destination stores this bot's encrypted token)"
+            "which each destination stores this bot's token)"
         )
     if cfg.bot(bot_id) is not None:
         raise ValueError(f"Bot id collision: {bot_id}")
@@ -575,13 +589,13 @@ def with_bot_added(
 
 
 def with_route_added(
-    cfg: ConfigV2, *,
+    cfg: AppConfig, *,
     channel_id: str,
     destination_id: str,
     sizing_multiplier: float = 1.0,
     route_id: str | None = None,
-) -> ConfigV2:
-    """Pure transform: return a new ``ConfigV2`` with one extra ``Route``.
+) -> AppConfig:
+    """Pure transform: return a new ``AppConfig`` with one extra ``Route``.
 
     Step 16: backs the Routes Matrix GUI's cell-toggle (channel × destination
     grid → check a cell = create a route). When ``route_id`` is None, a
@@ -619,7 +633,7 @@ def with_route_added(
     return replace(cfg, routes=cfg.routes + (new_route,))
 
 
-def with_channel_removed(cfg: ConfigV2, channel_id: str) -> ConfigV2:
+def with_channel_removed(cfg: AppConfig, channel_id: str) -> AppConfig:
     """Remove a Channel + cascade any Routes/BotBindings referencing it.
 
     Bot bindings scoped to this channel are dropped. Routes whose
@@ -640,7 +654,7 @@ def with_channel_removed(cfg: ConfigV2, channel_id: str) -> ConfigV2:
     return replace(cfg, channels=new_channels, bot_bindings=new_bindings)
 
 
-def with_account_removed(cfg: ConfigV2, account_id: str) -> ConfigV2:
+def with_account_removed(cfg: AppConfig, account_id: str) -> AppConfig:
     """Remove an Account + cascade every Channel that belongs to it."""
     if cfg.account(account_id) is None:
         raise ValueError(f"Unknown account: {account_id}")
@@ -650,7 +664,7 @@ def with_account_removed(cfg: ConfigV2, account_id: str) -> ConfigV2:
     return replace(cfg, accounts=new_accounts)
 
 
-def with_profile_removed(cfg: ConfigV2, profile_id: str) -> ConfigV2:
+def with_profile_removed(cfg: AppConfig, profile_id: str) -> AppConfig:
     """Remove a Profile.
 
     Refuses if any Channel still references it — operator must reassign
@@ -669,7 +683,7 @@ def with_profile_removed(cfg: ConfigV2, profile_id: str) -> ConfigV2:
     return replace(cfg, profiles=new_profiles)
 
 
-def with_destination_removed(cfg: ConfigV2, destination_id: str) -> ConfigV2:
+def with_destination_removed(cfg: AppConfig, destination_id: str) -> AppConfig:
     """Remove a Destination + cascade any Routes/BotBindings hitting it."""
     if cfg.destination(destination_id) is None:
         raise ValueError(f"Unknown destination: {destination_id}")
@@ -683,7 +697,7 @@ def with_destination_removed(cfg: ConfigV2, destination_id: str) -> ConfigV2:
     return replace(cfg, destinations=new_dests, bot_bindings=new_bindings)
 
 
-def with_bot_removed(cfg: ConfigV2, bot_id: str) -> ConfigV2:
+def with_bot_removed(cfg: AppConfig, bot_id: str) -> AppConfig:
     """Remove a Bot + every BotBinding owned by it."""
     if cfg.bot(bot_id) is None:
         raise ValueError(f"Unknown bot: {bot_id}")
@@ -692,8 +706,8 @@ def with_bot_removed(cfg: ConfigV2, bot_id: str) -> ConfigV2:
     return replace(cfg, bots=new_bots, bot_bindings=new_bindings)
 
 
-def with_route_removed(cfg: ConfigV2, route_id: str) -> ConfigV2:
-    """Pure transform: return a new ``ConfigV2`` with ``Route`` removed.
+def with_route_removed(cfg: AppConfig, route_id: str) -> AppConfig:
+    """Pure transform: return a new ``AppConfig`` with ``Route`` removed.
 
     Step 16: backs the Routes Matrix cell-uncheck. Removes any
     ``BotBinding`` whose ``scope='route'`` references this route_id too
@@ -712,7 +726,7 @@ def with_route_removed(cfg: ConfigV2, route_id: str) -> ConfigV2:
 
 
 def with_route_rules(
-    cfg: ConfigV2,
+    cfg: AppConfig,
     route_id: str,
     *,
     max_lots: float | None = None,
@@ -720,7 +734,7 @@ def with_route_rules(
     skip_if_drawdown_pct: float | None = None,
     allowed_action_types: tuple[str, ...] | None = None,
     time_of_day_filter: str | None = None,
-) -> ConfigV2:
+) -> AppConfig:
     """Pure transform: update Step-20 per-route rules.
 
     Pass ``None`` for any field to leave it unchanged; pass the field's
@@ -778,8 +792,8 @@ def with_route_rules(
 
 
 def with_route_failover(
-    cfg: ConfigV2, route_id: str, fallback_destination_id: str,
-) -> ConfigV2:
+    cfg: AppConfig, route_id: str, fallback_destination_id: str,
+) -> AppConfig:
     """Pure transform: set the route's ``fallback_destination_id``.
 
     Step 21: pass an empty string to disable failover. Validates:
@@ -812,8 +826,8 @@ def with_route_failover(
 
 
 def with_route_sizing(
-    cfg: ConfigV2, route_id: str, sizing_multiplier: float,
-) -> ConfigV2:
+    cfg: AppConfig, route_id: str, sizing_multiplier: float,
+) -> AppConfig:
     """Pure transform: update ``Route.sizing_multiplier`` in place.
 
     Step 16: backs inline sizing-multiplier edits in the matrix. The
@@ -840,14 +854,14 @@ def with_route_sizing(
 
 
 def with_binding_added(
-    cfg: ConfigV2, *,
+    cfg: AppConfig, *,
     bot_id: str,
     scope: BindingScope,
     destination_id: str | None = None,
     channel_id: str | None = None,
     route_id: str | None = None,
     binding_id: str | None = None,
-) -> ConfigV2:
+) -> AppConfig:
     """Pure transform: append a new ``BotBinding`` to ``cfg``.
 
     Step 17: backs the Bot Bindings GUI's "Add binding" dialog. Validates:
@@ -900,7 +914,7 @@ def with_binding_added(
     return replace(cfg, bot_bindings=cfg.bot_bindings + (new_binding,))
 
 
-def with_binding_removed(cfg: ConfigV2, binding_id: str) -> ConfigV2:
+def with_binding_removed(cfg: AppConfig, binding_id: str) -> AppConfig:
     """Pure transform: remove the ``BotBinding`` with ``binding_id``.
 
     Raises ValueError when the id isn't present (caller is wrong about
@@ -914,7 +928,7 @@ def with_binding_removed(cfg: ConfigV2, binding_id: str) -> ConfigV2:
     )
 
 
-def detect_binding_overlaps(cfg: ConfigV2) -> tuple[tuple[str, str, str], ...]:
+def detect_binding_overlaps(cfg: AppConfig) -> tuple[tuple[str, str, str], ...]:
     """Return tuples ``(destination_id, bot_id_a, bot_id_b)`` for each pair
     of distinct bots that would BOTH receive DMs on the same destination.
 
@@ -941,42 +955,214 @@ def detect_binding_overlaps(cfg: ConfigV2) -> tuple[tuple[str, str, str], ...]:
     return tuple(out)
 
 
-def load_v2(path: Path | None = None) -> ConfigV2 | None:
-    """Load a v2 config from disk. Returns None if file missing or not v2."""
+# ---- Portable paths --------------------------------------------------------
+# A destination's database and a channel profile normally live inside the
+# data folder (%APPDATA%/CopyTrades). Stored as full paths they name ONE
+# Windows user on ONE PC: a config restored for another user pointed every
+# service at C:\Users\<other user>\..., a database that was not there, so
+# the bot found no owner id and the listener no AI key. So they are stored
+# as "%DATA%/<rest>" and resolved against the current data folder on load.
+# Callers never see the token. Paths outside a data folder (and plain
+# relative ones) are stored exactly as given.
+
+_DATA_TOKEN = "%DATA%/"
+_DATA_ROOT_MARK = "/appdata/roaming/copytrades/"
+
+
+def _foreign_tail(path: str, root: Path) -> str | None:
+    """If ``path`` sits in some OTHER user's CopyTrades data folder, the
+    part after that folder; else None."""
+    norm = path.replace("\\", "/")
+    i = norm.lower().find(_DATA_ROOT_MARK)
+    if i < 0:
+        return None
+    theirs = norm[: i + len(_DATA_ROOT_MARK) - 1]
+    if theirs.lower() == str(root).replace("\\", "/").rstrip("/").lower():
+        return None
+    return norm[i + len(_DATA_ROOT_MARK):]
+
+
+def _path_to_portable(path: str, root: Path) -> str:
+    """Stored form: ``%DATA%/<rest>`` when inside a data folder."""
+    if not path or path.startswith(_DATA_TOKEN):
+        return path
+    if Path(path).is_absolute():
+        try:
+            rel = Path(path).resolve().relative_to(root.resolve())
+            return _DATA_TOKEN + rel.as_posix()
+        except (ValueError, OSError):
+            pass
+    tail = _foreign_tail(path, root)
+    return _DATA_TOKEN + tail if tail is not None else path
+
+
+def _path_from_portable(path: str, root: Path) -> str:
+    """In-memory form: the token (or another user's data folder) becomes
+    THIS user's data folder; anything else is returned unchanged."""
+    if not path:
+        return path
+    if path.startswith(_DATA_TOKEN):
+        return str(root / path[len(_DATA_TOKEN):])
+    tail = _foreign_tail(path, root)
+    if tail is not None:
+        return str(root / tail)
+    return path
+
+
+# Older builds saved a profile created in the app under the INSTALL folder
+# (<install>/_internal/channels/<name>.json). The installer replaces that
+# folder on every upgrade, so the file is gone while the config still names
+# it: the editor showed "profile file not found" and the listener ran with
+# no profile. Profiles belong in <data>/channels, so a recorded bundle path
+# whose file no longer exists resolves there (and is stored that way on the
+# next save). A file still present in an old install is left where it is.
+_BUNDLE_CHANNELS_MARK = "/_internal/channels/"
+
+
+def _profile_path_from_portable(path: str, root: Path) -> str:
+    path = _path_from_portable(path, root)
+    if not path:
+        return path
+    norm = path.replace("\\", "/")
+    if _BUNDLE_CHANNELS_MARK in norm.lower() and not Path(path).exists():
+        return str(root / "channels" / norm.rsplit("/", 1)[-1])
+    return path
+
+
+def _map_paths(cfg: AppConfig, fn, root: Path, profile_fn=None) -> AppConfig:
+    profile_fn = profile_fn or fn
+    return replace(
+        cfg,
+        destinations=tuple(
+            replace(d, db_path=fn(d.db_path, root)) for d in cfg.destinations),
+        profiles=tuple(
+            replace(pr, path=profile_fn(pr.path, root)) for pr in cfg.profiles),
+    )
+
+
+def load_app_config(path: Path | None = None) -> AppConfig | None:
+    """Load the config from the control store. None if none is saved."""
     p = path or config_path()
-    if not p.exists():
+    from src import control_store
+    stored = control_store.read_config(p.parent)
+    if stored is None:
         return None
-    data = json.loads(p.read_text(encoding="utf-8"))
-    if data.get("version") != CONFIG_VERSION:
-        return None
-    return _config_from_dict(data)
+    cfg = _config_from_dict(json.loads(stored[0]))
+    cfg = _map_paths(cfg, _path_from_portable, p.parent,
+                     profile_fn=_profile_path_from_portable)
+    # api_hash is never in the stored document — re-attach it from the
+    # secrets table so callers see a complete Account.
+    accounts = tuple(
+        replace(a, api_hash=control_store.get_secret(
+            p.parent, "account", a.id, "api_hash"))
+        for a in cfg.accounts
+    )
+    return replace(cfg, accounts=accounts)
 
 
-def save_v2(config: ConfigV2, path: Path | None = None) -> None:
-    """Write a v2 config to disk. Creates parent directories.
+def save_app_config(config: AppConfig, path: Path | None = None) -> None:
+    """Write a config to the control store (and refresh the JSON
+    export). Creates parent directories.
 
     Also pushes entity values into per-destination DB settings (best-
-    effort, no-op when DB files don't exist yet). This makes V2 Config
+    effort, no-op when DB files don't exist yet). This makes Config
     self-sufficient — operator no longer needs to also paste tg_phone /
-    tg_api_id / tg_api_hash / tg_watched_chat_id / ai_provider into the
-    Tuning tab. Operator-supplied DB settings are never overwritten.
+    tg_watched_chat_id / ai_provider into the Tuning tab. Operator-supplied DB settings are never overwritten.
     """
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(_serialize(config) + "\n", encoding="utf-8")
+    _save_control(config, p)
     try:
-        from src.v2_db_sync import sync_v2_to_destination_dbs
-        sync_v2_to_destination_dbs(config)
+        from src.config_db_sync import sync_config_to_destination_dbs
+        sync_config_to_destination_dbs(config)
     except Exception:
         # Sync is best-effort — never block a successful config write.
         import logging
-        logging.getLogger("config_v2").exception("v2 db sync failed")
+        logging.getLogger("app_config").exception("config db sync failed")
 
 
-def _serialize(config: ConfigV2) -> str:
-    payload = {
-        "version": CONFIG_VERSION,
-        "accounts":     [asdict(a) for a in config.accounts],
+_EXPORT_NOTE = (
+    "Read-only export. The live config is control.db in this folder; "
+    "edits to this file are ignored. Secrets are not included."
+)
+
+
+def _save_control(config: AppConfig, p: Path) -> None:
+    """Write ``config`` to the control store, then refresh the JSON export.
+
+    The document and the api_hash secrets commit in ONE transaction. The
+    export is best-effort: it exists for humans, backups and file-watching
+    code, and a failure to write it must not fail the save.
+    """
+    from src import control_store
+    set_secrets = {
+        ("account", a.id, "api_hash"): a.api_hash
+        for a in config.accounts if a.api_hash
+    }
+    # api_id rides along so the stored login the listener reads
+    # (account_secrets.get_api_creds) stays in step with the entity.
+    set_secrets |= {
+        ("account", a.id, "api_id"): str(a.api_id)
+        for a in config.accounts if a.api_id
+    }
+    # Saving never DELETES a secret. An Account built without api_hash
+    # (the setup wizard does this) must not wipe the hash Add Account
+    # stored, and a save from a stale in-memory config must not destroy a
+    # login. Stored secrets are replaced only by a non-empty new value.
+    config = _map_paths(config, _path_to_portable, p.parent)
+    control_store.write_config(
+        p.parent, _serialize(config, include_secrets=False),
+        set_secrets=set_secrets,
+    )
+    try:
+        _atomic_write_text(
+            p, _serialize(config, include_secrets=False, note=_EXPORT_NOTE) + "\n",
+        )
+    except OSError:
+        import logging
+        logging.getLogger("app_config").exception(
+            "could not refresh the stacks_config.json export at %s", p)
+
+
+def _atomic_write_text(p: Path, text: str) -> None:
+    """Write via temp file + ``os.replace`` so a concurrent reader never
+    sees a half-written file. On Windows the replace can lose a race with
+    a reader that has the file open; retry briefly, then fall back to a
+    plain write rather than fail the save."""
+    import time
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    for attempt in range(5):
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    try:
+        p.write_text(text, encoding="utf-8")
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _account_to_dict(a: Account, include_secrets: bool) -> dict:
+    out = asdict(a)
+    if not include_secrets:
+        out["api_hash"] = ""
+    return out
+
+
+def _serialize(
+    config: AppConfig, *, include_secrets: bool = True, note: str = "",
+) -> str:
+    payload: dict = {"version": CONFIG_VERSION}
+    if note:
+        payload["_note"] = note
+    payload |= {
+        "accounts":     [_account_to_dict(a, include_secrets)
+                         for a in config.accounts],
         "profiles":     [asdict(p) for p in config.profiles],
         "channels":     [asdict(c) for c in config.channels],
         "destinations": [asdict(d) for d in config.destinations],
@@ -1021,8 +1207,8 @@ def _account_from_dict(row: dict) -> Account:
     return Account(**clean)
 
 
-def _config_from_dict(data: dict) -> ConfigV2:
-    return ConfigV2(
+def _config_from_dict(data: dict) -> AppConfig:
+    return AppConfig(
         accounts=tuple(_account_from_dict(a) for a in data.get("accounts", [])),
         profiles=tuple(Profile(**p) for p in data.get("profiles", [])),
         channels=tuple(Channel(**c) for c in data.get("channels", [])),

@@ -89,6 +89,21 @@ def _is_service_start_pending(output: str) -> bool:
     return "service_start_pending" in lo and "start control" in lo
 
 
+ACCESS_DENIED_HINT = (
+    "Windows refused: this service can only be controlled by an "
+    "administrator. Click Install Services once and approve the admin "
+    "prompt — that grants your account permission to start and stop it — "
+    "then try again."
+)
+
+
+def _explain(out: str) -> str:
+    """Replace NSSM's raw "Access is denied" with what to do about it."""
+    if "access is denied" in out.lower():
+        return ACCESS_DENIED_HINT
+    return out
+
+
 def nssm_start(name: str) -> tuple[bool, str]:
     """Start an NSSM service, transparently riding out SERVICE_PAUSED
     throttle and SERVICE_START_PENDING transient states.
@@ -134,19 +149,19 @@ def nssm_start(name: str) -> tuple[bool, str]:
             _run(["nssm", "continue", name], timeout=10.0)
             time.sleep(2.0)
             continue
-        return False, out
+        return False, _explain(out)
     # unreachable; keeps type-checkers happy
     return False, last_out
 
 
 def nssm_stop(name: str) -> tuple[bool, str]:
     proc = _run(["nssm", "stop", name], timeout=30.0)
-    return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+    return proc.returncode == 0, _explain((proc.stdout + proc.stderr).strip())
 
 
 def nssm_restart(name: str) -> tuple[bool, str]:
     proc = _run(["nssm", "restart", name], timeout=30.0)
-    return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+    return proc.returncode == 0, _explain((proc.stdout + proc.stderr).strip())
 
 
 def nssm_status(name: str) -> str:
