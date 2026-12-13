@@ -1517,7 +1517,7 @@ def run() -> None:
     # api_host / api_port in the stack DB yet (fresh install path):
     # this lets the service start with 127.0.0.1:8765 instead of
     # exiting on an empty-host failure. The Settings UI still drives
-    # the real values once the wizard / Tuning tab is filled in.
+    # the real values once the Tuning tab is filled in.
     host = (config.API_HOST or "").strip() or DEFAULT_API_HOST
     port = int(config.API_PORT) if config.API_PORT else DEFAULT_API_PORT
     _enforce_auth_bind_policy(host, config.EA_SHARED_TOKEN)

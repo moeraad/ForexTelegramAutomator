@@ -142,7 +142,7 @@ def test_edits_to_the_export_are_ignored(root: Path):
 
 
 def test_saving_an_account_without_api_hash_keeps_the_stored_one(root: Path):
-    """The setup wizard builds Accounts with no api_hash; saving one must
+    """An Account built in memory has no api_hash; saving it must
     not wipe the hash Add Account stored."""
     p = root / "stacks_config.json"
     account_secrets.set_api_creds("acc_a", 12345, API_HASH)
@@ -186,14 +186,6 @@ def test_plaintext_sidecar_files_are_not_read(root: Path):
 def test_session_found_by_account_id_without_session_path(root: Path):
     account_secrets.set_session("acc_a", SESSION)
     assert account_secrets.get_session(_cfg(session_path="").accounts[0]) == SESSION
-
-
-def test_remembered_credentials_live_in_the_control_store(root: Path):
-    from src.gui.services import telegram_session as ts
-    assert ts.load_remembered_credentials() == (None, "", "")
-    ts.save_remembered_credentials(12345, API_HASH, "+14155551234")
-    assert ts.load_remembered_credentials() == (12345, API_HASH, "+14155551234")
-    assert not (root / "telegram.json").exists()
 
 
 # ---- backup / restore ------------------------------------------------------

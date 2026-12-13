@@ -181,10 +181,13 @@ class _TuningTab(QWidget):
         self._widgets: dict[str, QWidget] = {}
         self._row_widgets: dict[str, tuple[QWidget, QWidget, QWidget]] = {}
         self._model_worker: _ModelRefreshWorker | None = None
+        # Providers asked for while a fetch was already running.
+        self._models_queued: set[str] = set()
+        self._key_timers: dict[str, QTimer] = {}
         self._build_ui()
-        self._apply_model_lists()
         self._load()
         self._wire_visibility()
+        self._wire_key_entry()
         self._update_visibility()
         self._refresh_models(only_if_stale=True)
 
@@ -195,50 +198,90 @@ class _TuningTab(QWidget):
 
     # ---- Model lists (fetched from the provider, cached on disk) ---------
 
-    def _apply_model_lists(self) -> None:
-        """Fill the model dropdowns from the catalog, keeping each one's
-        current selection. The field's own built-in order comes first."""
+    def _apply_model_lists(self, *, from_db: bool = False) -> None:
+        """Fill the model dropdowns from the last fetch.
+
+        Each keeps its selection (or the saved setting) if the provider still
+        lists it; otherwise it shows "Select model". Nothing is ever picked
+        for the operator. Before any fetch has succeeded the saved model is
+        all there is to show.
+        """
         from src import model_catalog
-        fields = {f.key: f for _t, fs in _TUNING_SECTIONS for f in fs}
+        gone: list[str] = []
         for key, provider in _MODEL_FIELDS.items():
             w = self._widgets.get(key)
             if not isinstance(w, QComboBox):
                 continue
-            builtin = list(fields[key].opts[0]) if fields[key].opts else []
-            current = w.currentData()
-            names = model_catalog.models(provider, first=builtin)
-            if current and current not in names:
-                names.append(current)
+            saved = db_settings.get_str(self._stack.db_path, key, "")
+            wanted = saved if from_db else (w.currentData() or saved)
+            names = model_catalog.models(provider)
+            if not names and wanted and model_catalog.fetched_at(provider) is None:
+                names = [wanted]
+            elif wanted and wanted not in names:
+                gone.append(wanted)
             w.blockSignals(True)
             w.clear()
+            w.addItem("Select model", "")
             for name in names:
                 w.addItem(name, name)
-            if current:
-                w.setCurrentIndex(max(0, w.findData(current)))
+            w.setCurrentIndex(max(0, w.findData(wanted)) if wanted else 0)
             w.blockSignals(False)
+        if gone:
+            self._models_note.setText(
+                "No longer offered by the provider: "
+                + ", ".join(sorted(set(gone))) + " — select another and Save.")
 
-    def _refresh_models(self, only_if_stale: bool = False) -> None:
+    def _typed_api_key(self, provider: str) -> str:
+        """The key in the field (saved or not yet), else the saved one."""
+        setting = f"{provider}_api_key"
+        w = self._widgets.get(setting)
+        edit = w.findChild(QLineEdit, "secret_input") if w is not None else None
+        typed = edit.text().strip() if edit is not None else ""
+        return typed or db_settings.get_str(self._stack.db_path, setting, "")
+
+    def _wire_key_entry(self) -> None:
+        """Fetch a provider's models once its API key has been typed."""
+        for provider in ("openai", "anthropic"):
+            w = self._widgets.get(f"{provider}_api_key")
+            edit = w.findChild(QLineEdit, "secret_input") if w is not None else None
+            if edit is None:
+                continue
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(800)  # wait for typing to stop
+            timer.timeout.connect(
+                lambda p=provider: self._refresh_models(provider=p))
+            self._key_timers[provider] = timer
+            # textEdited fires for typing and pasting, not for _load().
+            edit.textEdited.connect(
+                lambda text, t=timer: t.start() if len(text.strip()) >= 20
+                else t.stop())
+
+    def _refresh_models(
+        self, only_if_stale: bool = False, provider: str = "",
+    ) -> None:
         """Fetch the providers' model lists on a worker thread.
 
         Skips providers with no API key. With ``only_if_stale`` (tab open)
         it also skips lists fetched in the last 24h and stays silent; the
-        ribbon button forces a fetch and reports the outcome.
+        buttons and key entry force a fetch and report the outcome.
         """
         from src import model_catalog
+        wanted = [provider] if provider else ["openai", "anthropic"]
         if self._model_worker is not None and self._model_worker.isRunning():
+            if not only_if_stale:
+                self._models_queued.update(wanted)
             return
         keys: dict[str, str] = {}
-        for provider, setting in (("openai", "openai_api_key"),
-                                  ("anthropic", "anthropic_api_key")):
-            if only_if_stale and not model_catalog.is_stale(provider):
+        for name in wanted:
+            if only_if_stale and not model_catalog.is_stale(name):
                 continue
-            key = db_settings.get_str(self._stack.db_path, setting, "")
+            key = self._typed_api_key(name)
             if key:
-                keys[provider] = key
+                keys[name] = key
         if not keys:
             if not only_if_stale:
-                self._models_note.setText(
-                    "Model list: enter and save an AI API key first.")
+                self._models_note.setText("Model list: enter an AI API key first.")
             return
         if not only_if_stale:
             self._models_note.setText("Model list: fetching…")
@@ -247,21 +290,27 @@ class _TuningTab(QWidget):
         worker.done.connect(
             lambda ok, errors, quiet=only_if_stale:
                 self._on_models_refreshed(ok, errors, quiet))
+        worker.finished.connect(self._run_queued_model_fetch)
         register(worker)
         self._model_worker = worker
         worker.start()
 
+    def _run_queued_model_fetch(self) -> None:
+        if not self._models_queued:
+            return
+        queued, self._models_queued = self._models_queued, set()
+        self._model_worker = None
+        self._refresh_models(provider=queued.pop() if len(queued) == 1 else "")
+
     def _on_models_refreshed(self, ok: list, errors: dict, quiet: bool) -> None:
-        if ok:
-            self._apply_model_lists()
-        if errors:
-            # Always surface a failure the operator asked for; a background
-            # refresh only mentions it, since the built-in names still work.
-            detail = "; ".join(f"{p}: {msg}" for p, msg in errors.items())
-            self._models_note.setText(f"Model list not updated — {detail}")
-        elif ok and not quiet:
+        if ok and not quiet:
             self._models_note.setText(
                 "Model list updated from " + ", ".join(ok) + ".")
+        if ok:
+            self._apply_model_lists()  # may replace the note with a warning
+        if errors:
+            detail = "; ".join(f"{p}: {msg}" for p, msg in errors.items())
+            self._models_note.setText(f"Model list not updated — {detail}")
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -336,11 +385,14 @@ class _TuningTab(QWidget):
             widget = self._make_widget(f)
             self._widgets[f.key] = widget
             subtitle = truncate_subtitle(f.tooltip)
+            shown = widget
+            if f.key in _MODEL_FIELDS:
+                shown = self._with_refresh_button(widget, _MODEL_FIELDS[f.key])
             card = make_setting_card(
                 icon=FluentIcon.EDIT if f.kind == "text" else FluentIcon.SETTING,
                 title=f.label,
                 subtitle=subtitle,
-                widget=widget,
+                widget=shown,
                 kind="expand" if f.kind == "text" else "compact",
             )
             group.addSettingCard(card)
@@ -348,6 +400,19 @@ class _TuningTab(QWidget):
             # old label/value/info triple).
             self._row_widgets[f.key] = (card, card, card)
         return group
+
+    def _with_refresh_button(self, combo: QWidget, provider: str) -> QWidget:
+        box = QWidget()
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(combo, 1)
+        btn = QPushButton("Refresh")
+        btn.setToolTip("Fetch the current model list from the provider")
+        btn.clicked.connect(
+            lambda _=False, p=provider: self._refresh_models(provider=p))
+        row.addWidget(btn)
+        return box
 
     def _make_section_grid(self, fields: list[_Field]) -> QGridLayout:
         grid = QGridLayout()
@@ -464,7 +529,8 @@ class _TuningTab(QWidget):
                 (fm.horizontalAdvance(s) for s in display_strings),
                 default=0,
             )
-            cb.setMinimumWidth(max(220, longest + 50))
+            cb.setMinimumWidth(
+                260 if f.key in _MODEL_FIELDS else max(220, longest + 50))
             return cb
         if f.kind == "secret":
             container = QWidget()
@@ -544,17 +610,12 @@ class _TuningTab(QWidget):
                 elif f.kind == "float":
                     assert isinstance(w, QDoubleSpinBox)
                     w.setValue(db_settings.get_float(db_path, f.key, 0.0))
+                elif f.key in _MODEL_FIELDS:
+                    continue  # filled below, from the fetched list
                 elif f.kind == "choice":
                     assert isinstance(w, QComboBox)
                     val = db_settings.get_str(db_path, f.key, "")
                     idx = w.findData(val)
-                    if idx < 0 and val and f.key in _MODEL_FIELDS:
-                        # A saved model the list doesn't know (not fetched
-                        # yet, or retired by the provider) must stay
-                        # selected — falling back to the first entry would
-                        # silently switch models on the next Save.
-                        w.addItem(val, val)
-                        idx = w.findData(val)
                     if idx >= 0:
                         w.setCurrentIndex(idx)
                     elif f.editable and val:
@@ -571,6 +632,7 @@ class _TuningTab(QWidget):
                 else:
                     assert isinstance(w, QLineEdit)
                     w.setText(db_settings.get_str(db_path, f.key, ""))
+        self._apply_model_lists(from_db=True)
 
     def _save(self) -> None:
         db_path = self._stack.db_path
@@ -586,6 +648,10 @@ class _TuningTab(QWidget):
                         db_settings.set_int(db_path, f.key, w.value())
                     elif f.kind == "float":
                         db_settings.set_str(db_path, f.key, str(w.value()))
+                    elif f.key in _MODEL_FIELDS:
+                        # "Select model" leaves the stored value alone.
+                        if w.currentData():
+                            db_settings.set_str(db_path, f.key, w.currentData())
                     elif f.kind == "choice":
                         if f.editable:
                             db_settings.set_str(db_path, f.key, w.currentText().strip())
@@ -682,26 +748,9 @@ _TUNING_SECTIONS: list[tuple[str, list[_Field]]] = [
                    "regardless of which interpreter you've chosen."
                )),
         _Field("anthropic_model", "Anthropic interpreter", "choice",
-               tooltip=(
-                   "Claude model used as the main interpreter — the step that "
-                   "parses each kept message into action JSON. Sonnet 4.6 is "
-                   "the default; Opus 4.7 is more accurate but ~5x pricier; "
-                   "Haiku is too small for ambiguous interpretation."
-               ),
-               opts=([
-                   "claude-opus-4-7",
-                   "claude-sonnet-4-6",
-                   "claude-haiku-4-5-20251001",
-               ],),
-               editable=False),
+               tooltip="Claude model that parses each kept message into action JSON."),
         _Field("openai_model", "OpenAI interpreter", "choice",
-               tooltip=(
-                   "OpenAI model used as the main interpreter. gpt-5 is the "
-                   "default; gpt-5-mini cuts cost ~6x at a small accuracy hit; "
-                   "gpt-5-nano is too small for compound message interpretation."
-               ),
-               opts=(["gpt-5", "gpt-5-mini", "gpt-5-nano"],),
-               editable=False),
+               tooltip="OpenAI model that parses each kept message into action JSON."),
     ]),
     ("AI TRIAGE", [
         _Field("ai_triage_enabled", "Triage enabled", "bool",
@@ -711,24 +760,9 @@ _TUNING_SECTIONS: list[tuple[str, list[_Field]]] = [
                    "interpreter call volume ~70% on noisy channels."
                )),
         _Field("ai_triage_model", "Anthropic triage model", "choice",
-               tooltip=(
-                   "Claude model used for the triage pre-filter when provider = "
-                   "Anthropic. Haiku 4.5 is ~30x cheaper than Sonnet and still "
-                   "accurate enough for the binary ignore/keep decision."
-               ),
-               opts=([
-                   "claude-haiku-4-5-20251001",
-                   "claude-sonnet-4-6",
-                   "claude-opus-4-7",
-               ],),
-               editable=False),
+               tooltip="Claude model for the cheap ignore-or-keep pre-filter. Pick a small one."),
         _Field("openai_triage_model", "OpenAI triage model", "choice",
-               tooltip=(
-                   "OpenAI model used for triage when provider = OpenAI. "
-                   "gpt-5-nano is the cheapest tier."
-               ),
-               opts=(["gpt-5-nano", "gpt-5-mini", "gpt-5"],),
-               editable=False),
+               tooltip="OpenAI model for the cheap ignore-or-keep pre-filter. Pick a small one."),
     ]),
     ("AI EVALUATOR", [
         _Field("ai_evaluator_enabled", "Evaluator enabled", "bool",

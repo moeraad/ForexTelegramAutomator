@@ -42,7 +42,7 @@ def test_parse_decision_unknown_value_defaults_to_keep():
 def test_classify_returns_ignore():
     client = MagicMock()
     client.messages.create.return_value = _fake_response('{"decision": "ignore"}')
-    tri = TriageClient(client=client)
+    tri = TriageClient(client=client, model="test-model")
     result = tri.classify("promo spam", open_count=0)
     assert result.decision == "ignore"
     assert result.usage["input_tokens"] == 50
@@ -52,7 +52,7 @@ def test_classify_returns_ignore():
 def test_classify_returns_keep():
     client = MagicMock()
     client.messages.create.return_value = _fake_response('{"decision": "keep"}')
-    tri = TriageClient(client=client)
+    tri = TriageClient(client=client, model="test-model")
     result = tri.classify("BUY XAUUSD 4800", open_count=1)
     assert result.decision == "keep"
 
@@ -60,7 +60,7 @@ def test_classify_returns_keep():
 def test_classify_passes_open_count_into_user_content():
     client = MagicMock()
     client.messages.create.return_value = _fake_response('{"decision": "keep"}')
-    tri = TriageClient(client=client)
+    tri = TriageClient(client=client, model="test-model")
     tri.classify("close it", open_count=3)
     kwargs = client.messages.create.call_args.kwargs
     user_content = kwargs["messages"][0]["content"]
@@ -71,7 +71,7 @@ def test_classify_passes_open_count_into_user_content():
 def test_classify_uses_cache_control_on_system():
     client = MagicMock()
     client.messages.create.return_value = _fake_response('{"decision": "keep"}')
-    tri = TriageClient(client=client)
+    tri = TriageClient(client=client, model="test-model")
     tri.classify("x", open_count=0)
     kwargs = client.messages.create.call_args.kwargs
     assert kwargs["system"][0]["cache_control"] == {"type": "ephemeral"}
@@ -83,7 +83,7 @@ def test_classify_retries_then_succeeds():
         RuntimeError("transient"),
         _fake_response('{"decision": "keep"}'),
     ]
-    tri = TriageClient(client=client, retry_sleep=0.0)
+    tri = TriageClient(client=client, model="test-model", retry_sleep=0.0)
     result = tri.classify("x", open_count=0)
     assert result.decision == "keep"
     assert client.messages.create.call_count == 2
@@ -92,6 +92,6 @@ def test_classify_retries_then_succeeds():
 def test_classify_raises_after_max_retries():
     client = MagicMock()
     client.messages.create.side_effect = RuntimeError("persistent")
-    tri = TriageClient(client=client, max_retries=2, retry_sleep=0.0)
+    tri = TriageClient(client=client, model="test-model", max_retries=2, retry_sleep=0.0)
     with pytest.raises(RuntimeError, match="triage call failed"):
         tri.classify("x", open_count=0)

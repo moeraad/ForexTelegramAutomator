@@ -81,7 +81,7 @@ def _validate_current_scope(
     if not cfg.accounts:
         raise SystemExit(
             "shared_listener: config has no accounts. "
-            "Run the GUI setup wizard, or add an Account on the Config screen."
+            "Add an Account on the Config screen."
         )
 
     if account_id:
@@ -363,7 +363,7 @@ async def _run_multi_channel(
     if creds is None:
         log.warning(
             "no Telegram login stored for account %s — waiting for Add "
-            "Account / the setup wizard to complete. Polling every 10s.",
+            "Account to complete. Polling every 10s.",
             account.id,
         )
         while creds is None:
@@ -385,8 +385,8 @@ async def _run_multi_channel(
     if not await client.is_user_authorized():
         raise RuntimeError(
             "The stored Telegram session is no longer authorized "
-            "(probably revoked from another device or expired). Re-run the "
-            "setup wizard to log in again."
+            "(probably revoked from another device or expired). Select the "
+            "account in Config → Accounts and click Sign in again."
         )
     log.info("Telethon connected; subscribing to %d channel(s)", len(targets))
 

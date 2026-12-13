@@ -26,6 +26,7 @@ def _keys(p: Path) -> list[str]:
 def test_fresh_database_lists_everything_missing(dbp: Path):
     assert _keys(dbp) == [
         "tg_phone", "tg_watched_chat_id", "openai_api_key",
+        "openai_model", "openai_triage_model",
         "tg_bot_token", "tg_bot_owner_user_id",
     ]
     for prob in setup_check.setup_problems(dbp):
@@ -49,6 +50,7 @@ def test_ai_key_follows_the_chosen_provider(dbp: Path):
 def test_complete_setup_reports_nothing(dbp: Path):
     for k, v in (("tg_phone", "+14155551234"), ("tg_watched_chat_id", "-1001234567"),
                  ("openai_api_key", "test-key-not-real"), ("tg_bot_token", "test-token-not-real"),
+                 ("openai_model", "test-model"), ("openai_triage_model", "test-model"),
                  ("tg_bot_owner_user_id", "777000111")):
         db_settings.set_str(dbp, k, v)
     assert setup_check.setup_problems(dbp) == []
@@ -57,7 +59,7 @@ def test_complete_setup_reports_nothing(dbp: Path):
 def test_text_names_each_item_and_its_fix(dbp: Path):
     probs = setup_check.setup_problems(dbp)
     summary = setup_check.summary_html(probs)
-    assert "5 items missing" in summary and "Bot token" in summary
+    assert "7 items missing" in summary and "Bot token" in summary
     detail = setup_check.detail_html(probs)
     assert "Bot owner Telegram user id" in detail and "@userinfobot" in detail
     assert "Tuning tab" in detail and "Config → Channels" in detail

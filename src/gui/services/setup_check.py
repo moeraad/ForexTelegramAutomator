@@ -58,8 +58,8 @@ def setup_problems(db_path: Path) -> list[SetupProblem]:
         if acct is not None and load_account_credentials(cfg, acct) is None:
             out.append(SetupProblem(
                 "telegram_login", f"Telegram sign-in for “{acct.name}”",
-                "Config → Accounts: remove the account and add it again "
-                "to sign in", "listener"))
+                "Config → Accounts: select the account and click "
+                "Sign in again", "listener"))
     except Exception:  # noqa: BLE001 — a failed check must not break Settings
         pass
 
@@ -75,6 +75,17 @@ def setup_problems(db_path: Path) -> list[SetupProblem]:
         out.append(SetupProblem(
             ai_key, f"{ai_name} API key",
             f"Tuning tab → “{ai_name} API key”", "listener"))
+
+    models = [("anthropic_model" if provider == "anthropic" else "openai_model",
+               "interpreter")]
+    if db_settings.get_bool(db_path, "ai_triage_enabled", True):
+        models.append(("ai_triage_model" if provider == "anthropic"
+                       else "openai_triage_model", "triage"))
+    for key, role in models:
+        if _unset(db_path, key):
+            out.append(SetupProblem(
+                key, f"{ai_name} {role} model",
+                f"Tuning tab → “{ai_name} {role} model”", "listener"))
 
     if _unset(db_path, "tg_bot_token"):
         out.append(SetupProblem(

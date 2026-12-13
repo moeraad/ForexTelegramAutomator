@@ -63,26 +63,3 @@ def get_api_creds(account_id: str) -> tuple[int | None, str]:
     if api_id and api_hash:
         return api_id, api_hash
     return None, ""
-
-
-# ---- "Remember my API id / hash / phone" for the setup wizard ---------------
-
-_INSTALL = ("install", "telegram", "remembered")
-
-
-def set_remembered(api_id: int, api_hash: str, phone: str) -> None:
-    control_store.set_secret(
-        root(), *_INSTALL,
-        json.dumps({"api_id": api_id, "api_hash": api_hash, "last_phone": phone}),
-    )
-
-
-def get_remembered() -> dict | None:
-    raw = control_store.get_secret(root(), *_INSTALL)
-    if not raw:
-        return None
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None

@@ -66,7 +66,7 @@ def test_unknown_provider_is_not_silently_replaced(db):
 def test_discovery_follows_the_default(db):
     from src import ai_discovery
     _set(db, "")
-    fn = next(v for k, v in vars(ai_discovery).items()
-              if callable(v) and getattr(v, "__doc__", None)
-              and "gpt-5-mini  (upgraded" in v.__doc__)
-    assert isinstance(fn(), llm_provider.OpenAIProvider)
+    provider = ai_discovery.build_discovery_provider()
+    assert isinstance(provider, llm_provider.OpenAIProvider)
+    # Follows the setting, so a retired model is never stuck in the code.
+    assert provider._model == config.OPENAI_MODEL

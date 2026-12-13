@@ -30,24 +30,33 @@ from qfluentwidgets import (
 _EXPANDED_WIDTH = 190
 
 
-# (route_key, FluentIcon, label)
-_ITEMS = [
-    ("live",       FluentIcon.SPEED_HIGH,        "Live"),
-    ("manual",     FluentIcon.SEND,              "Manual Trade"),
-    ("journal",    FluentIcon.HISTORY,           "Journal"),
-    ("pipeline",   FluentIcon.FLAG,              "Pipeline"),
-    ("evaluation", FluentIcon.SEARCH,            "Evaluation"),
-    ("cost",       FluentIcon.PIE_SINGLE,        "Cost"),
-    ("risk",       FluentIcon.CERTIFICATE,       "Risk"),
-    ("replay",     FluentIcon.UPDATE,            "Replay"),
-    ("profile",    FluentIcon.PEOPLE,            "Profile"),
-    ("prompts",    FluentIcon.CHAT,              "Prompts"),
-    ("config",  FluentIcon.IOT,               "Config"),
-    ("routes",     FluentIcon.SHARE,             "Routes"),
-    ("audit",      FluentIcon.ZOOM,              "Audit"),
-    ("bindings",   FluentIcon.LINK,              "Bindings"),
-    ("suggestions", FluentIcon.TILES,            "Suggestions"),
-    ("settings",   FluentIcon.SETTING,           "Settings"),
+# (route_key, FluentIcon, label), one list per group. The rail draws a
+# separator between groups.
+_GROUPS = [
+    [   # Trading
+        ("live",        FluentIcon.SPEED_HIGH,  "Live"),
+        ("manual",      FluentIcon.SEND,        "Manual Trade"),
+        ("journal",     FluentIcon.HISTORY,     "Journal"),
+        ("risk",        FluentIcon.CERTIFICATE, "Risk"),
+    ],
+    [   # Analysis
+        ("pipeline",    FluentIcon.FLAG,        "Pipeline"),
+        ("evaluation",  FluentIcon.SEARCH,      "Evaluation"),
+        ("audit",       FluentIcon.ZOOM,        "Audit"),
+        ("cost",        FluentIcon.PIE_SINGLE,  "Cost"),
+    ],
+    [   # AI tuning
+        ("profile",     FluentIcon.PEOPLE,      "Profile"),
+        ("prompts",     FluentIcon.CHAT,        "Prompts"),
+        ("replay",      FluentIcon.UPDATE,      "Replay"),
+        ("suggestions", FluentIcon.TILES,       "Suggestions"),
+    ],
+    [   # Setup
+        ("config",      FluentIcon.IOT,         "Config"),
+        ("routes",      FluentIcon.SHARE,       "Routes"),
+        ("bindings",    FluentIcon.LINK,        "Bindings"),
+        ("settings",    FluentIcon.SETTING,     "Settings"),
+    ],
 ]
 
 
@@ -82,32 +91,35 @@ class NavRail(QWidget):
         # discrete role).
         self._items: dict[str, object] = {}
         self._badges: dict[str, InfoBadge] = {}
-        for route, icon, label in _ITEMS:
-            widget = self._nav.addItem(
-                routeKey=route,
-                icon=icon,
-                text=label,
-                onClick=lambda checked=False, k=route: self.item_selected.emit(k),
-                selectable=True,
-                position=NavigationItemPosition.TOP,
-                tooltip=label,
-            )
-            self._items[route] = widget
-            # Set accessibleName so AT-SPI / NVDA / VoiceOver announce the
-            # item by label even though the rail renders icon-only.
-            # Also make the item Tab-focusable so the operator can drive
-            # the app without a mouse (REVIEW.md §3 Accessibility).
-            # `tooltip` is honoured by NavigationInterface.addItem above,
-            # so hovering an icon shows the human-readable label.
-            try:
-                widget.setAccessibleName(label)
-                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-                # Belt + braces — also set toolTip directly in case the
-                # qfluentwidgets `tooltip` kwarg isn't honoured by this
-                # version.
-                widget.setToolTip(label)
-            except Exception:
-                pass
+        for index, group in enumerate(_GROUPS):
+            if index:
+                self._nav.addSeparator(NavigationItemPosition.TOP)
+            for route, icon, label in group:
+                widget = self._nav.addItem(
+                    routeKey=route,
+                    icon=icon,
+                    text=label,
+                    onClick=lambda checked=False, k=route: self.item_selected.emit(k),
+                    selectable=True,
+                    position=NavigationItemPosition.TOP,
+                    tooltip=label,
+                )
+                self._items[route] = widget
+                # Set accessibleName so AT-SPI / NVDA / VoiceOver announce the
+                # item by label even though the rail renders icon-only.
+                # Also make the item Tab-focusable so the operator can drive
+                # the app without a mouse (REVIEW.md §3 Accessibility).
+                # `tooltip` is honoured by NavigationInterface.addItem above,
+                # so hovering an icon shows the human-readable label.
+                try:
+                    widget.setAccessibleName(label)
+                    widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                    # Belt + braces — also set toolTip directly in case the
+                    # qfluentwidgets `tooltip` kwarg isn't honoured by this
+                    # version.
+                    widget.setToolTip(label)
+                except Exception:
+                    pass
 
         # Lay the nav widget directly in this container with no margins.
         from PySide6.QtWidgets import QVBoxLayout

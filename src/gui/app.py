@@ -1,8 +1,8 @@
 """QApplication wiring: stack discovery, picker, MainWindow.
 
 Services no longer auto-start on launch. The user starts them from
-Settings after completing the setup wizard. If critical settings are
-missing, the wizard auto-opens before MainWindow becomes interactive.
+Settings once setup is complete. Setup is done on the Config screen and the
+Tuning tab; Settings lists whatever is still missing.
 """
 from __future__ import annotations
 
@@ -65,8 +65,7 @@ def _empty_stack_for_setup() -> Stack:
     """Construct a placeholder Stack so MainWindow can render before any
     config entity has been configured.
 
-    The operator clicked "Skip — use Config" on the first-launch
-    wizard. We need MainWindow to open so they can use Config's
+    Used on first launch. We need MainWindow to open so the operator can use Config's
     Add Account / Profile / Destination / Bot / Channel dialogs. The
     placeholder Stack points at a throwaway in-APPDATA DB path that
     won't get queried (every per-destination view shows empty data
@@ -191,12 +190,10 @@ def run(argv: list[str] | None = None) -> int:
     state = load_state()
 
     if not stacks:
-        # First launch: do NOT auto-open the wizard. Just write an empty
+        # First launch: write an empty
         # config + open the main window pointed at a placeholder
         # destination so the operator can use Config to add Account
-        # / Profile / Destination / Bot / Channel one at a time. The
-        # wizard remains reachable via Settings → "Setup wizard" for
-        # operators who want the guided flow.
+        # / Profile / Destination / Bot / Channel one at a time.
         _ensure_empty_config()
         active = _empty_stack_for_setup()
         _log.info("first launch: opened Config with empty config")

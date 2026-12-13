@@ -344,8 +344,8 @@ class Classification:
 
 
 def build_discovery_provider() -> LLMProvider:
-    """Classifier provider — inherits the live AI provider's vendor, uses
-    the mid-tier model for that vendor.
+    """Classifier provider — inherits the live AI provider's vendor and its
+    configured interpreter model.
 
     The discovery prompt is rich (~14K chars with 26 worked examples and
     multilingual reasoning) and runs only during the wizard — offline,
@@ -354,15 +354,14 @@ def build_discovery_provider() -> LLMProvider:
     coverage. Cost is small in absolute terms because the wizard runs
     rarely; the operator-review burden shrinks meaningfully.
 
-    OpenAI: gpt-5-mini  (upgraded from gpt-5-nano)
-    Anthropic: claude-haiku-4-5-20251001 (Haiku 4.5 is the mid-tier
-      slot and already performs well on the discovery prompt)
+    No model name lives in the code, so one a provider retires is replaced
+    from Settings.
     """
     from src.llm_provider import current_provider
     raw = current_provider()
     if raw == "openai":
-        return OpenAIProvider(model="gpt-5-mini")
-    return AnthropicProvider(model="claude-haiku-4-5-20251001")
+        return OpenAIProvider(model=config.OPENAI_MODEL)
+    return AnthropicProvider(model=config.ANTHROPIC_MODEL)
 
 
 def _parse_action_types(item: dict) -> tuple[str, ...]:

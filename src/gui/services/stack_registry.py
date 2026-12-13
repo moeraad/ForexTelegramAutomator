@@ -322,15 +322,3 @@ def available_profiles() -> list[str]:
             continue
         out.append(profile.stem)
     return out
-
-
-def build_stack_for_new_entry(name: str, profile_name: str) -> Stack:
-    """Construct a Stack object for a freshly-added stacks_config entry.
-
-    The profile JSON lives next to the stack's DB under APPDATA so all
-    per-stack files share one folder. The ``profile_name`` arg is the
-    profile identifier kept for parity with older callers; new stacks
-    just use the stack name.
-    """
-    profile_path = _default_profile_path(name)
-    return _build_stack(name, profile_path, BASE_DIR, None)

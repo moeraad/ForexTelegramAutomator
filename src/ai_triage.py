@@ -43,7 +43,7 @@ def _load_profile(name: str | None = None) -> dict:
     if not target:
         raise RuntimeError(
             "No channel profile configured. Set channel_profile in the stack's "
-            "DB settings (the setup wizard does this automatically)."
+            "DB settings, or add a Profile + Route on the Config screen."
         )
     appdata_path = Path(config.DB_PATH).parent / "profile.json"
     legacy_path = _LEGACY_PROFILE_DIR / f"{target}.json"
@@ -182,7 +182,7 @@ class TriageClient:
     def __init__(
         self,
         client: Any = None,
-        model: str = "claude-haiku-4-5-20251001",
+        model: str = "",  # empty -> the configured triage model
         max_retries: int = 2,
         retry_sleep: float = 1.0,
         provider: LLMProvider | None = None,

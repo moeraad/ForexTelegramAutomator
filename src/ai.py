@@ -12,6 +12,7 @@ from src.llm_provider import (
     build_interpreter_provider,
     reasoning_level,
 )
+from src.profile_paths import resolve_profile_path_from_config as _resolve_profile_path_from_config
 from src.validators import AIResponse, parse_ai_response
 
 
@@ -62,72 +63,17 @@ def _resolve_profile_path(name: str | None = None) -> Path:
 
     raise RuntimeError(
         "No channel profile configured. Set channel_profile in the stack's "
-        "DB settings (the setup wizard does this automatically), or add a "
-        "Profile + Route to the destination in stacks_config.json."
+        "DB settings, or add a Profile + Route to the destination on the "
+        "Config screen."
     )
-
-
-def _resolve_profile_path_from_config() -> Path | None:
-    """Look up this destination's profile via the config.
-
-    A destination in stacks_config.json has a db_path. A Route ties a
-    Channel to a Destination. Each Channel references a Profile, which
-    carries the JSON file's path. So: match this DB against a
-    Destination.db_path, find the first Route targeting that
-    destination, walk to its Channel.profile_id → Profile.path.
-
-    Returns None on any miss (config missing, no route here, profile
-    file gone). Caller treats None as "fall through to other branches /
-    raise the canonical error".
-    """
-    try:
-        from src.app_config import load_app_config
-        cfg = load_app_config()
-        if cfg is None:
-            return None
-        my_db = Path(config.DB_PATH).resolve()
-        dest_ids = {
-            d.id for d in cfg.destinations
-            if d.db_path and Path(d.db_path).resolve() == my_db
-        }
-        if not dest_ids:
-            return None
-        for route in cfg.routes:
-            if route.destination_id not in dest_ids:
-                continue
-            channel = cfg.channel(route.channel_id)
-            if channel is None:
-                continue
-            profile = cfg.profile(channel.profile_id)
-            if profile is None or not profile.path:
-                continue
-            p = Path(profile.path)
-            if p.exists():
-                return p
-            # Configured path missing (common after a PyInstaller bundle
-            # was uninstalled while stacks_config.json kept the old
-            # _internal/ path). Fall back to a same-name file in the
-            # project's legacy channels/ folder, then in the stack's
-            # APPDATA folder. Either is more useful than raising.
-            fallbacks = [
-                _LEGACY_PROFILE_DIR / p.name,
-                Path(config.DB_PATH).parent / p.name,
-            ]
-            for fb in fallbacks:
-                if fb.exists():
-                    return fb
-    except Exception:  # noqa: BLE001
-        # config malformed or absent — fall through to legacy error.
-        return None
-    return None
 
 
 def _load_profile(name: str | None = None) -> dict:
     p = _resolve_profile_path(name)
     if not p.exists():
         raise FileNotFoundError(
-            f"Channel profile not found: {p}. Run the setup wizard or "
-            f"create the file manually."
+            f"Channel profile not found: {p}. Create it from the "
+            f"Profile screen."
         )
     return json.loads(p.read_text(encoding="utf-8"))
 

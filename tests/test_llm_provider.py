@@ -1,3 +1,4 @@
+import pytest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -225,6 +226,47 @@ def test_openai_triage_shape():
     assert kw["reasoning_effort"] == "minimal"
     assert result.raw_text == '{"decision":"ignore"}'
     assert result.usage["input_tokens"] == 100
+
+
+@pytest.mark.parametrize("model", [
+    "gpt-5.4-nano", "gpt-5.4-mini-2026-03-17", "gpt-5.1", "gpt-5.6-luna",
+])
+def test_openai_triage_uses_none_effort_on_later_models(model):
+    """These reject "minimal" with HTTP 400, which failed every triage call."""
+    client = MagicMock()
+    client.chat.completions.create.return_value = _openai_resp(
+        text='{"decision":"keep"}'
+    )
+    OpenAIProvider(client=client, model=model).triage(
+        system_prompt="SYS", user_content="hello", max_output_tokens=32,
+    )
+    assert client.chat.completions.create.call_args.kwargs[
+        "reasoning_effort"] == "none"
+
+
+def test_openai_triage_retries_with_low_when_none_is_refused():
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [
+        RuntimeError("'reasoning_effort' does not support 'none'"),
+        _openai_resp(text='{"decision":"keep"}'),
+    ]
+    OpenAIProvider(client=client, model="gpt-6-astra").triage(
+        system_prompt="SYS", user_content="hi", max_output_tokens=32,
+    )
+    kw = client.chat.completions.create.call_args.kwargs
+    assert kw["reasoning_effort"] == "low"
+    assert kw["max_completion_tokens"] == 2048
+
+
+def test_no_model_selected_fails_with_a_clear_message(monkeypatch):
+    from src import config
+    monkeypatch.setattr(config, "OPENAI_MODEL", "", raising=False)
+    client = MagicMock()
+    with pytest.raises(RuntimeError, match="No AI model selected"):
+        OpenAIProvider(client=client).triage(
+            system_prompt="s", user_content="u", max_output_tokens=32,
+        )
+    client.chat.completions.create.assert_not_called()
 
 
 def test_openai_usage_handles_missing_prompt_details():

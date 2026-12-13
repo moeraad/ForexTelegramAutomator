@@ -179,9 +179,10 @@ class _IntroPage(QWizardPage):
         self._populate_channels(wiz.stack)
         prov = (db_settings.get_str(wiz.stack.db_path, "ai_provider", "openai")
                 or "openai").lower()
-        classifier_model = (
-            "gpt-5-mini" if prov == "openai" else "claude-haiku-4-5-20251001"
-        )
+        classifier_model = db_settings.get_str(
+            wiz.stack.db_path,
+            "openai_model" if prov == "openai" else "anthropic_model", "",
+        ) or "no model selected"
         self._settings_note.setText(
             f"<b>Pipeline:</b> fetch → dedup → prefilter → "
             f"classifier ({prov} · {classifier_model})"

@@ -14,6 +14,7 @@ OpenAI exposes no equivalent).
 from __future__ import annotations
 
 import base64
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -146,7 +147,7 @@ class AnthropicProvider:
             }
         ]
         kwargs: dict[str, Any] = {
-            "model": self._model,
+            "model": _require_model(self._model),
             "system": system,
             "messages": [
                 {"role": "user", "content": user_content}
@@ -176,7 +177,7 @@ class AnthropicProvider:
         max_output_tokens: int,
     ) -> LLMCallResult:
         kwargs: dict[str, Any] = {
-            "model": self._model,
+            "model": _require_model(self._model),
             "max_tokens": max_output_tokens,
             "system": [
                 {
@@ -239,6 +240,27 @@ def _openai_usage(resp: Any) -> dict[str, int]:
     }
 
 
+# The first gpt-5 generation takes "minimal" as its lowest reasoning effort;
+# later models (gpt-5.1 onwards) reject it and take "none" instead.
+_FIRST_GPT5_RE = re.compile(r"^gpt-5(-mini|-nano)?(-\d{4}-\d{2}-\d{2})?$")
+
+
+def _lowest_reasoning_effort(model: str) -> str:
+    return "minimal" if _FIRST_GPT5_RE.match(model) else "none"
+
+
+def _require_model(model: str) -> str:
+    if not model:
+        raise RuntimeError(
+            "No AI model selected. Choose one under AI Models in Settings."
+        )
+    return model
+
+
+# Room for the hidden reasoning of a model whose lowest effort is "low".
+_LOW_EFFORT_TRIAGE_BUDGET = 2048
+
+
 class OpenAIProvider:
     def __init__(self, *, client: Any = None, model: str = "") -> None:
         if client is None:
@@ -289,7 +311,7 @@ class OpenAIProvider:
         else:
             completion_budget = max_output_tokens
         kwargs: dict[str, Any] = {
-            "model": self._model,
+            "model": _require_model(self._model),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content_body},
@@ -317,19 +339,28 @@ class OpenAIProvider:
         # hidden reasoning tokens AND the visible output. With the Anthropic-
         # tuned 32-token budget and default (medium) effort, all tokens get
         # spent on reasoning and `content` comes back empty. Pin effort to
-        # "minimal" (triage is a one-shot classification, no chain-of-thought
-        # needed) and floor the budget so a short JSON answer always fits.
+        # the model's lowest (triage is a one-shot classification, no
+        # chain-of-thought needed) and floor the budget so a short JSON answer always fits.
         kwargs: dict[str, Any] = {
-            "model": self._model,
+            "model": _require_model(self._model),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
             "max_completion_tokens": max(max_output_tokens, 256),
-            "reasoning_effort": "minimal",
+            "reasoning_effort": _lowest_reasoning_effort(self._model),
         }
         start = time.monotonic()
-        resp = self._client.chat.completions.create(**kwargs)
+        try:
+            resp = self._client.chat.completions.create(**kwargs)
+        except Exception as e:
+            # Some models have no "none" effort; "low" is their lowest.
+            if kwargs["reasoning_effort"] != "none" or "reasoning_effort" not in str(e):
+                raise
+            kwargs["reasoning_effort"] = "low"
+            kwargs["max_completion_tokens"] = max(
+                max_output_tokens, _LOW_EFFORT_TRIAGE_BUDGET)
+            resp = self._client.chat.completions.create(**kwargs)
         raw_text = _openai_text(resp)
         latency_ms = int((time.monotonic() - start) * 1000)
         return LLMCallResult(

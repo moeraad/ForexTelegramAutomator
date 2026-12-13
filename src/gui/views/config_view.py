@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 
 from src import app_config
 from src.app_config import (
+    Account,
     BotBinding,
     Channel,
     AppConfig,
@@ -117,6 +118,8 @@ class ConfigView(QWidget):
             on_edit=self._edit_selected_account,
             remove_label="Remove Selected",
             on_remove=self._remove_selected_account,
+            signin_label="Sign in again",
+            on_signin=self._sign_in_selected_account,
         )
         self._tab_profiles = _EntityTable(
             ["id", "name", "language", "symbol", "path"],
@@ -382,6 +385,38 @@ class ConfigView(QWidget):
 
     def _open_add_account_dialog(self) -> None:
         self._run_add_dialog(_AddAccountDialog(parent=self), "Add Account")
+
+    def _sign_in_selected_account(self) -> None:
+        """Replace one Account's Telegram login. Its Channels, Routes and
+        bindings are untouched (remove + re-add would cascade them away)."""
+        title = "Sign in again"
+        account_id = self._tab_accounts.selected_row_id()
+        if not account_id:
+            QMessageBox.information(
+                self, title, "Select a row in the Account table first.",
+            )
+            return
+        account = self._cfg.account(account_id) if self._cfg else None
+        if account is None:
+            QMessageBox.warning(
+                self, title,
+                f"Selected row '{account_id}' no longer in config — refresh.",
+            )
+            return
+        dlg = _AddAccountDialog(parent=self, existing=account)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        try:
+            app_config.save_app_config(dlg.apply(self._cfg))
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Save failed", str(e))
+            return
+        self.refresh()
+        QMessageBox.information(
+            self, title,
+            "The new login is saved. Restart the CopyTrades services so the "
+            "listener uses it.",
+        )
 
     def _open_add_profile_dialog(self) -> None:
         self._run_add_dialog(_AddProfileDialog(parent=self), "Add Profile")
@@ -715,6 +750,8 @@ class _EntityTable(QWidget):
         on_remove: Callable[[], None] | None = None,
         edit_label: str = "",
         on_edit: Callable[[], None] | None = None,
+        signin_label: str = "",
+        on_signin: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self._columns = columns
@@ -739,6 +776,11 @@ class _EntityTable(QWidget):
                 actions.append(RibbonAction(
                     "EDIT", "Edit", edit_label,
                     callback=on_edit,
+                ))
+            if signin_label and on_signin is not None:
+                actions.append(RibbonAction(
+                    "SYNC", "Sign in again", signin_label,
+                    callback=on_signin,
                 ))
             if remove_label and on_remove is not None:
                 actions.append(RibbonAction(
@@ -1356,11 +1398,21 @@ class _AddAccountDialog(QDialog):
     listener reads it from there at startup.
 
     Cancel at any phase cleans up the worker thread.
+
+    With ``existing`` the same flow signs that Account in again: the fields
+    are prefilled, the stored session is never read (it may be the broken
+    part), and ``apply()`` replaces the login under the same account id.
     """
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, existing: Account | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Add Account — Telegram login")
+        self._existing = existing
+        self.setWindowTitle(
+            "Sign in again — Telegram login" if existing
+            else "Add Account — Telegram login"
+        )
         self.setMinimumWidth(520)
 
         # Worker thread for Telethon. Bound for the lifetime of the dialog;
@@ -1404,6 +1456,8 @@ class _AddAccountDialog(QDialog):
         self._api_hash.setEchoMode(QLineEdit.EchoMode.Password)
         self._api_hash.setPlaceholderText("32 hex chars (from my.telegram.org)")
         self._form.addRow("API hash:", self._api_hash)
+        if existing is not None:
+            self._prefill(existing)
 
         # ---- Phase 2: code (revealed when Telegram sends the code) -----
         self._code = QLineEdit()
@@ -1454,6 +1508,23 @@ class _AddAccountDialog(QDialog):
 
         # Phase state — used by _on_action to know what button click means.
         self._phase = "basics"  # basics → awaiting_code → password_needed → done
+
+    def _prefill(self, account: Account) -> None:
+        import re
+
+        from src import account_secrets
+
+        self._name.setText(account.name)
+        self._name.setReadOnly(True)
+        self._phone.setText(account.phone)
+        stored_id, stored_hash = account_secrets.get_api_creds(account.id)
+        api_id = account.api_id or stored_id
+        if api_id:
+            self._api_id.setText(str(api_id))
+        # A damaged stored hash is left blank so it gets retyped.
+        api_hash = stored_hash or account.api_hash
+        if re.fullmatch(r"[0-9a-fA-F]{32}", api_hash or ""):
+            self._api_hash.setText(api_hash)
 
     # ---- Lifecycle ------------------------------------------------------
 
@@ -1674,8 +1745,13 @@ class _AddAccountDialog(QDialog):
                 "Account auth did not complete — sign in first, then OK.",
             )
         name = self._name.text().strip()
-        slug = _slugify(name, "account")
-        acc_id = _unique_id(slug, "acc", {a.id for a in cfg.accounts})
+        if self._existing is not None:
+            acc_id = self._existing.id
+            if cfg.account(acc_id) is None:
+                raise ValueError(f"Unknown account: {acc_id}")
+        else:
+            slug = _slugify(name, "account")
+            acc_id = _unique_id(slug, "acc", {a.id for a in cfg.accounts})
         api_id_raw = self._api_id.text().strip()
         try:
             api_id_int = int(api_id_raw) if api_id_raw else 0
@@ -1694,6 +1770,14 @@ class _AddAccountDialog(QDialog):
         account_secrets.set_api_creds(
             acc_id, api_id_int, self._api_hash.text().strip(),
         )
+        if self._existing is not None:
+            return app_config.with_account_signed_in(
+                cfg, acc_id,
+                phone=self._phone.text().strip(),
+                api_id=api_id_int,
+                api_hash=self._api_hash.text().strip(),
+                tg_user_id=self._me_id,
+            )
         return app_config.with_account_added(
             cfg, account_id=acc_id, name=name,
             phone=self._phone.text().strip(),
@@ -1702,7 +1786,7 @@ class _AddAccountDialog(QDialog):
             api_id=api_id_int,
             api_hash=self._api_hash.text().strip(),
             # Becomes the default bot owner for destinations this account
-            # feeds (the setup wizard does the same).
+            # feeds.
             tg_user_id=self._me_id,
         )
 
@@ -1731,9 +1815,8 @@ class _AddAccountDialog(QDialog):
         self._status.setText(f"<span style='color:{color};'>{msg}</span>")
 
 
-# Blank profile JSON template — kept in sync with the wizard's
-# `_write_blank_channel_profile`. Centralising it here lets the
-# Add-Profile dialog reuse it without dragging the wizard module in.
+# Blank profile JSON template, used by the Add-Profile dialog and the Profile
+# view's "Create blank profile" button.
 _BLANK_PROFILE_TEMPLATE: dict = {
     "name": "",
     "description": "",

@@ -10,7 +10,7 @@ the active DB's `settings` table. Reads happen via module-level
 __getattr__ on first access; values are cached per DB_PATH thereafter.
 
 Critical keys with no default cause services to refuse to start until
-the GUI's setup wizard populates them.
+they are set in the GUI (Config screen and Tuning tab).
 """
 from __future__ import annotations
 

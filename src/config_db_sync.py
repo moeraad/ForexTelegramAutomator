@@ -2,8 +2,8 @@
 
 Config writes ``stacks_config.json`` entities (Account, Channel,
 Bot, Destination). The services read the ``settings`` table inside
-each destination's SQLite DB — historically the wizard populated those.
-Without a bridge, operators who skip the wizard see "6 critical keys
+each destination's SQLite DB — and the operator enters them as config
+entities. Without this bridge they would see "6 critical keys
 missing" in Tuning even though the matching values exist as config entities.
 
 This module wires Account.api_id/api_hash/phone + Channel.chat_id →

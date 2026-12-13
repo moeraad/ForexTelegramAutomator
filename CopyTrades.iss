@@ -91,6 +91,8 @@ Source: "{#MyIconFile}"; DestDir: "{app}"; Flags: ignoreversion
 ; the time we try to invoke it).
 Source: "tools\uninstall_services.cmd"; DestDir: "{app}"; \
     Flags: ignoreversion uninsneveruninstall
+; Upgrade-time helper: unpacked to {tmp} by [Code], never installed.
+Source: "tools\upgrade_services.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; \
@@ -148,6 +150,107 @@ Type: files; Name: "{app}\uninstall_services.cmd"
 function InitializeSetup(): Boolean;
 begin
   Result := True;
+end;
+
+{ ---- Running services during an upgrade ----------------------------------
+
+  The listener, bot and API services run from the install folder and keep
+  its files locked. They are stopped before the files are replaced and
+  started again afterwards. Listing them needs no admin rights, so there is
+  no UAC prompt on a fresh install or when nothing is running; stopping and
+  starting each ask once. }
+
+var
+  ServicesStopped: Boolean;
+
+function ServiceListFile(): String;
+begin
+  Result := ExpandConstant('{tmp}\running_services.txt');
+end;
+
+function ServiceHelper(const Action: String; Elevate: Boolean): Boolean;
+var
+  Params, Verb: String;
+  Code: Integer;
+begin
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\upgrade_services.ps1') + '" -Action ' + Action +
+    ' -ListFile "' + ServiceListFile() + '" -AppDir "' +
+    ExpandConstant('{app}') + '"';
+  if Elevate then Verb := 'runas' else Verb := '';
+  { False when the UAC prompt is declined. }
+  Result := ShellExec(Verb, 'powershell.exe', Params, '', SW_HIDE,
+    ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function ServicesRunning(): Boolean;
+var
+  Content: AnsiString;
+begin
+  Result := LoadStringFromFile(ServiceListFile(), Content) and
+    (Trim(String(Content)) <> '');
+end;
+
+function FileText(const Path: String): String;
+var
+  Content: AnsiString;
+begin
+  if LoadStringFromFile(Path, Content) then Result := String(Content)
+  else Result := '';
+end;
+
+procedure StartStoppedServices();
+begin
+  if not ServicesStopped then exit;
+  ServicesStopped := False;
+  if not ServiceHelper('Start', True) then
+    SuppressibleMsgBox('CopyTrades services were stopped for the upgrade ' +
+      'and could not all be started again. Start them from the app, or ' +
+      'restart Windows.', mbError, MB_OK, IDOK);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Stopped: Boolean;
+  Running: AnsiString;
+begin
+  Result := '';
+  ExtractTemporaryFile('upgrade_services.ps1');
+  if not ServiceHelper('List', False) then exit;
+  if not ServicesRunning() then exit;
+
+  WizardForm.PreparingLabel.Caption := 'Stopping CopyTrades services...';
+  { Keep the names: the list is what gets started again. }
+  LoadStringFromFile(ServiceListFile(), Running);
+  Stopped := ServiceHelper('Stop', True);
+  if not Stopped then
+  begin
+    { Some may have stopped before the failure; put those back. Nothing
+      changed when the prompt was declined, so don't ask a second time. }
+    ServiceHelper('List', False);
+    if FileText(ServiceListFile()) <> String(Running) then
+    begin
+      SaveStringToFile(ServiceListFile(), Running, False);
+      ServicesStopped := True;
+      StartStoppedServices();
+    end;
+    Result := 'CopyTrades services are running and could not be stopped. ' +
+      'Run the installer again and allow the administrator prompt, or ' +
+      'stop the services first.';
+    exit;
+  end;
+  ServicesStopped := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then StartStoppedServices();
+end;
+
+procedure DeinitializeSetup();
+begin
+  { Setup cancelled or failed after the services were stopped. }
+  StartStoppedServices();
 end;
 
 procedure InitializeWizard;

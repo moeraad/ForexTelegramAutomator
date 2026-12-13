@@ -98,8 +98,7 @@ def _resolve_telethon_credentials(
     """Resolve (api_id, api_hash, session_blob) for the wizard's pipeline.
 
     Looks up the account whose channel routes to this destination and
-    reads its credentials from the control store (written by Add Account
-    or the setup wizard).
+    reads its credentials from the control store (written by Add Account).
 
     Raises ``RuntimeError`` with an operator-friendly hint when no
     complete triple is available.
@@ -112,7 +111,7 @@ def _resolve_telethon_credentials(
         return creds.api_id, creds.api_hash, creds.session_blob
     raise RuntimeError(
         "Telegram credentials missing — finish Add Account for this channel "
-        "(or run the Setup wizard) before generating from channel history."
+        "(Config → Accounts) before generating from channel history."
     )
 
 
@@ -130,13 +129,21 @@ async def _fetch_history(
 
     api_id, api_hash, session_blob = _resolve_telethon_credentials(db_path)
     cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
-    client = TelegramClient(StringSession(session_blob), api_id, api_hash)
+    try:
+        session = StringSession(session_blob)
+    except ValueError as e:
+        raise RuntimeError(
+            "The saved Telegram session is unreadable — select the account in "
+            "Config → Accounts and click Sign in again."
+        ) from e
+    client = TelegramClient(session, api_id, api_hash)
     out: list[_Message] = []
     await client.connect()
     try:
         if not await client.is_user_authorized():
             raise RuntimeError(
-                "Telegram session is not authorized — re-run the Setup wizard."
+                "Telegram session is not authorized — select the account in "
+                "Config → Accounts and click Sign in again."
             )
         async for m in client.iter_messages(chat_id, limit=max_messages):
             if m.message is None or not m.message.strip():
@@ -397,3 +404,9 @@ class ProfileWizardWorker(QThread):
                 ))
                 done_count += 1
                 self.progress.emit(done_count, total)
+
+        if total and results.failed_count == total:
+            raise RuntimeError(
+                "Every message failed to classify — "
+                + results.classifications[-1].reasoning
+            )

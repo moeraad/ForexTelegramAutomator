@@ -856,15 +856,19 @@ def _build_one(
 def _resolve_profile_path() -> Path | None:
     """Resolve the active stack's profile.json path.
 
-    Mirrors `src.ai._resolve_profile_path`'s logic conceptually but
-    inline so the matcher doesn't pull AI imports. Falls back to None
-    when the listener can't find a profile (fresh install) — Layer 1
-    and 2 then both no-op and Sonnet handles every message as today.
+    The file next to this destination's DB wins; otherwise the profile the
+    config assigns to the channel routed here (where the profile wizard
+    saves). None when there is neither (fresh install) — Layer 1 and 2
+    then both no-op and Sonnet handles every message as today.
     """
     from src.config import DB_PATH
     if not DB_PATH:
         return None
-    return Path(DB_PATH).parent / "profile.json"
+    adjacent = Path(DB_PATH).parent / "profile.json"
+    if adjacent.exists():
+        return adjacent
+    from src.profile_paths import resolve_profile_path_from_config
+    return resolve_profile_path_from_config()
 
 
 def _load_cache() -> _ProfileCache | None:

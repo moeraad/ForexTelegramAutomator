@@ -1,10 +1,8 @@
 """Which AI models the operator can pick, fetched from the provider.
 
-The model dropdowns used to be hardcoded lists, so a newly released model
-could not be selected without a code change. This module asks each
-provider for its current models (``GET /v1/models``), caches the answer on
-disk, and always merges in the built-in names so the dropdowns work
-offline, before a key is entered, and when a fetch fails.
+The model dropdowns offer only what the provider lists for the operator's
+key: nothing is built in, so a retired model drops out on the next fetch.
+The answer is cached on disk.
 
 Pure functions plus a small JSON cache — no Qt, no DB. The GUI calls
 ``refresh`` on a worker thread; nothing here runs in the trade path, and
@@ -26,14 +24,6 @@ from typing import Callable
 
 PROVIDERS = ("openai", "anthropic")
 
-# Known-good names, always offered. Order = the order the app recommends.
-FALLBACK: dict[str, tuple[str, ...]] = {
-    "openai": ("gpt-5", "gpt-5-mini", "gpt-5-nano"),
-    "anthropic": (
-        "claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
-    ),
-}
-
 CACHE_TTL = timedelta(hours=24)
 
 _ENDPOINTS = {
@@ -42,13 +32,21 @@ _ENDPOINTS = {
 }
 
 # OpenAI's endpoint lists everything the key can call: embeddings, speech,
-# images, moderation... Keep text chat models only.
-_OPENAI_KEEP = re.compile(r"^(gpt-|o\d|chatgpt-)")
+# images, moderation... Keep only what the app's requests work with: chat
+# completions that accept ``reasoning_effort`` (gpt-5 onwards and the o-series;
+# the "pro" and "live" models are served by other endpoints).
+_OPENAI_KEEP = re.compile(r"^(gpt-([5-9]|\d{2,})|o\d)")
 _OPENAI_DROP = (
-    "audio", "realtime", "tts", "transcribe", "image", "search",
-    "embedding", "instruct", "moderation", "codex", "deep-research",
+    "audio", "realtime", "live", "-pro", "chat", "tts", "transcribe", "image",
+    "search", "embedding", "instruct", "moderation", "codex", "deep-research",
     "computer-use",
 )
+
+
+def usable_openai(model: str) -> bool:
+    return bool(_OPENAI_KEEP.match(model)) and not any(
+        t in model for t in _OPENAI_DROP)
+
 
 # (url, headers, timeout) -> parsed JSON body. Injected in tests.
 HttpGet = Callable[[str, dict, float], dict]
@@ -71,7 +69,7 @@ def filter_openai(rows: list[dict]) -> list[str]:
     kept = []
     for row in rows:
         mid = str(row.get("id", ""))
-        if not _OPENAI_KEEP.match(mid) or any(t in mid for t in _OPENAI_DROP):
+        if not usable_openai(mid):
             continue
         kept.append((int(row.get("created") or 0), mid))
     kept.sort(key=lambda t: (-t[0], t[1]))
@@ -175,17 +173,17 @@ def is_stale(provider: str, *, now: datetime | None = None) -> bool:
     return (now or datetime.now(timezone.utc)) - ts > CACHE_TTL
 
 
-def models(provider: str, *, first: tuple[str, ...] | list[str] = ()) -> list[str]:
-    """Model ids to offer for ``provider``.
-
-    Order: ``first`` (a dropdown's own recommended order), then the
-    built-in names, then anything else the provider listed. The built-in
-    names are always present, so this never returns an empty list.
-    """
+def models(provider: str) -> list[str]:
+    """Model ids from the last successful fetch, newest first. Empty until
+    one has succeeded."""
     entry = _read_cache().get(provider) or {}
     cached = entry.get("models") if isinstance(entry, dict) else None
-    cached = [m for m in cached if isinstance(m, str)] if isinstance(cached, list) else []
-    return _dedupe([*first, *FALLBACK.get(provider, ()), *cached])
+    if not isinstance(cached, list):
+        return []
+    names = [m for m in cached if isinstance(m, str)]
+    if provider == "openai":
+        names = [m for m in names if usable_openai(m)]
+    return _dedupe(names)
 
 
 def refresh(

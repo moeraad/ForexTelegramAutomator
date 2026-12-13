@@ -452,8 +452,7 @@ def with_account_added(
     """Pure transform: append a new ``Account`` to ``cfg``.
 
     Operator-facing Telethon auth (logging in the phone number, accepting
-    the SMS code, etc.) is handled by ``telegram_wizard`` after this
-    transform persists. This transform just records the metadata.
+    the SMS code, etc.) is handled by the Add Account dialog. This transform just records the metadata.
 
     Raises ValueError on blank name/id or id collision.
     """
@@ -470,6 +469,30 @@ def with_account_added(
         api_id=api_id, api_hash=api_hash, tg_user_id=int(tg_user_id or 0),
     )
     return replace(cfg, accounts=cfg.accounts + (new_account,))
+
+
+def with_account_signed_in(
+    cfg: AppConfig, account_id: str, *,
+    phone: str,
+    api_id: int,
+    api_hash: str,
+    tg_user_id: int = 0,
+) -> AppConfig:
+    """Pure transform: record a fresh Telegram login on an existing Account.
+
+    Everything else (name, service, channels) stays. A ``tg_user_id`` of 0
+    means "unknown" and keeps the stored one.
+    """
+    existing = cfg.account(account_id)
+    if existing is None:
+        raise ValueError(f"Unknown account: {account_id}")
+    updated = replace(
+        existing, phone=phone, api_id=api_id, api_hash=api_hash,
+        tg_user_id=int(tg_user_id or 0) or existing.tg_user_id,
+    )
+    return replace(cfg, accounts=tuple(
+        updated if a.id == account_id else a for a in cfg.accounts
+    ))
 
 
 def with_profile_added(
@@ -1106,7 +1129,7 @@ def _save_control(config: AppConfig, p: Path) -> None:
         for a in config.accounts if a.api_id
     }
     # Saving never DELETES a secret. An Account built without api_hash
-    # (the setup wizard does this) must not wipe the hash Add Account
+    # (a freshly built one) must not wipe the hash Add Account
     # stored, and a save from a stale in-memory config must not destroy a
     # login. Stored secrets are replaced only by a non-empty new value.
     config = _map_paths(config, _path_to_portable, p.parent)

@@ -9,13 +9,6 @@ from src.gui.services.stack_registry import Stack
 
 class ChannelSwitcher(QComboBox):
     stack_change_requested = Signal(object)
-    # Kept for wiring compatibility (HeaderBar still forwards it, and
-    # MainWindow / picker_window can still trigger the wizard via other
-    # entrypoints). The picker itself no longer offers a "+ New stack…"
-    # item per the operator's request — stack creation lives at startup
-    # only via the picker_window flow.
-    new_stack_requested = Signal()
-
     def __init__(self, stacks: list[Stack], current: Stack) -> None:
         super().__init__()
         self._stacks: list[Stack] = list(stacks)

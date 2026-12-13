@@ -7,6 +7,7 @@ blob to a per-account file on save.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from src import app_config
@@ -413,3 +414,47 @@ def test_describe_sent_code_channels():
         pass
     unknown = describe_sent_code(sent(_FutureType()))
     assert unknown.channel == "unknown" and "_FutureType" in unknown.summary
+
+
+def test_sign_in_again_replaces_login_and_keeps_channels(
+    qapp, qtbot, monkeypatch, tmp_path: Path,
+):
+    """Same account id, new session — nothing cascades away, and the broken
+    stored login is overwritten rather than reused."""
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    _install_stub_service(monkeypatch)
+    from src import account_secrets
+    from src.gui.views.config_view import _AddAccountDialog
+
+    cfg = app_config.with_account_added(
+        AppConfig(), account_id="acc_primary", name="Primary",
+        phone="+14155551234", api_id=111, api_hash="not-a-hash",
+        tg_user_id=7,
+    )
+    cfg = replace(cfg, channels=(app_config.Channel(
+        id="ch_gold", name="Gold", account_id="acc_primary",
+        chat_id=-100, profile_id="prof_gold",
+    ),))
+    account_secrets.set_session("acc_primary", "garbage")
+    account_secrets.set_api_creds("acc_primary", 111, "not-a-hash")
+
+    dlg = _AddAccountDialog(existing=cfg.account("acc_primary"))
+    qtbot.addWidget(dlg)
+    assert dlg._name.text() == "Primary" and dlg._name.isReadOnly()
+    assert dlg._phone.text() == "+14155551234"
+    assert dlg._api_id.text() == "111"
+    assert dlg._api_hash.text() == ""  # damaged value → retype
+
+    new_hash = "0123456789abcdef0123456789abcdef"
+    dlg._api_hash.setText(new_hash)
+    dlg._on_snapshot("1newsession")
+    out = dlg.apply(cfg)
+    dlg.close()
+
+    assert [a.id for a in out.accounts] == ["acc_primary"]
+    assert out.channels == cfg.channels
+    account = out.account("acc_primary")
+    assert account.api_hash == new_hash
+    assert account.tg_user_id == 7  # unknown this time → kept
+    assert account_secrets.get_session_by_id("acc_primary") == "1newsession"
+    assert account_secrets.get_api_creds("acc_primary") == (111, new_hash)

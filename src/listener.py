@@ -489,7 +489,7 @@ async def main() -> None:
     # without re-prompting for the Telegram login code.
     #
     # Wait-instead-of-crash: on a fresh install the operator launches the
-    # services BEFORE finishing Add Account / the setup wizard. Raising
+    # services BEFORE finishing Add Account. Raising
     # here would exit the process inside NSSM's AppThrottle window, NSSM
     # would mark the service SERVICE_PAUSED, and the next `nssm start`
     # would surface "Unexpected status SERVICE_PAUSED in response to START
@@ -503,7 +503,7 @@ async def main() -> None:
         log.warning(
             "no Telegram login stored for the account routed to %s — "
             "waiting (polling every 10s). Open the GUI and finish Add "
-            "Account or the setup wizard to proceed.", config.DB_PATH,
+            "Account to proceed.", config.DB_PATH,
         )
         while creds is None:
             await asyncio.sleep(10)
@@ -526,8 +526,8 @@ async def main() -> None:
     if not await client.is_user_authorized():
         raise RuntimeError(
             "The stored Telegram session is no longer authorized "
-            "(probably revoked from another device or expired). Re-run the "
-            "setup wizard to log in again."
+            "(probably revoked from another device or expired). Select the "
+            "account in Config → Accounts and click Sign in again."
         )
 
     last_seen = int(get_setting(conn, "last_seen_tg_msg_id") or "0")

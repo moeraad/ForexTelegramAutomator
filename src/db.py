@@ -779,7 +779,7 @@ def _migrate_seed_settings_defaults(conn: sqlite3.Connection) -> None:
     """Seed non-critical default values into settings if missing.
 
     Critical keys (tg_phone, tg_watched_chat_id, tg_bot_token) get NO default — the
-    setup wizard fills them. Everything else has a sensible default
+    operator sets them in the GUI. Everything else has a sensible default
     inserted via INSERT OR IGNORE so existing values aren't clobbered.
     """
     from src.db_settings import DEFAULT_SETTINGS

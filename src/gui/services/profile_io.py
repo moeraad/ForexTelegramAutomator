@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections import OrderedDict
+from dataclasses import replace
 from pathlib import Path
 
 from src.config import BASE_DIR
@@ -97,6 +98,48 @@ def profile_path(stack_name: str) -> Path:
     return appdata_path  # nothing exists yet; new writes go to APPDATA
 
 
+def _save_target(stack_name: str, source: Path) -> Path:
+    """Where to write the profile read from ``source``: a configured profile
+    always goes inside the data folder, the only place backups include and
+    upgrades keep."""
+    from src import app_config
+    from src.gui.services.stack_registry import profiles_dir
+
+    root = app_config.config_path().parent.resolve()
+    if source.resolve().is_relative_to(root):
+        return source
+    cfg = app_config.load_app_config(app_config.config_path())
+    profile = next(
+        (p for p in cfg.profiles if p.name == stack_name and p.path), None,
+    ) if cfg is not None else None
+    if profile is None:
+        return source  # a file the config does not list stays where it is
+    target = profiles_dir() / source.name
+    # Never take over a file that belongs to a different profile.
+    if any(p.id != profile.id and p.path and Path(p.path) == target
+           for p in cfg.profiles):
+        target = profiles_dir() / f"{profile.id}.json"
+    return target
+
+
+def _record_profile_path(stack_name: str, target: Path) -> None:
+    """Point the config at ``target``, so every reader follows the move."""
+    from src import app_config
+
+    cfg = app_config.load_app_config(app_config.config_path())
+    if cfg is None:
+        return
+    profile = next(
+        (p for p in cfg.profiles if p.name == stack_name and p.path), None,
+    )
+    if profile is None or Path(profile.path) == target:
+        return
+    app_config.save_app_config(replace(cfg, profiles=tuple(
+        replace(p, path=str(target)) if p.id == profile.id else p
+        for p in cfg.profiles
+    )))
+
+
 def load_profile(stack_name: str) -> OrderedDict:
     p = profile_path(stack_name)
     if not p.exists():
@@ -160,7 +203,8 @@ def _migrate_reply_intent_keys(data: dict) -> None:
 
 def save_profile(stack_name: str, data: dict) -> Path:
     """Atomic-ish write with .bak backup. Re-renders derived fields if triggers present."""
-    p = profile_path(stack_name)
+    source = profile_path(stack_name)
+    p = _save_target(stack_name, source)
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.exists():
         try:
@@ -185,6 +229,8 @@ def save_profile(stack_name: str, data: dict) -> Path:
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(ordered, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
+    if p != source:
+        _record_profile_path(stack_name, p)
     return p
 
 

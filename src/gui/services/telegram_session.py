@@ -139,29 +139,6 @@ def session_path(stack_name: str) -> Path:
     return sessions_dir() / f"{stack_name}.session"
 
 
-def load_remembered_credentials() -> tuple[int | None, str, str]:
-    """Wizard prefill, read from the control store."""
-    from src import account_secrets
-    try:
-        data = account_secrets.get_remembered()
-    except Exception:
-        data = None
-    if data is None:
-        return None, "", ""
-    api_id = data.get("api_id")
-    return (
-        int(api_id) if isinstance(api_id, int) else None,
-        str(data.get("api_hash", "")),
-        str(data.get("last_phone", "")),
-    )
-
-
-def save_remembered_credentials(api_id: int, api_hash: str, phone: str) -> None:
-    """Remember the wizard's inputs in the control store."""
-    from src import account_secrets
-    account_secrets.set_remembered(api_id, api_hash, phone)
-
-
 def _classify_dialog(entity) -> tuple[str, bool, bool]:
     if isinstance(entity, Channel):
         if entity.megagroup:
@@ -258,9 +235,8 @@ class TelegramSessionService(QObject):
 
         ``account_id`` is optional: when provided, the session stored for
         that account in the control store is reused, and a successful
-        sign-in stores the new StringSession there (the setup wizard's
-        path). When empty, the Add-Account dialog flow uses
-        ``snapshot_session`` instead to grab the blob and store it once
+        sign-in stores the new StringSession there. When empty, the
+        Add-Account dialog flow uses ``snapshot_session`` instead to grab the blob and store it once
         the account id is known.
 
         ``session_blob`` is optional: when given, ``_connect`` instantiates
@@ -331,7 +307,16 @@ class TelegramSessionService(QObject):
             if not existing and self._account_id:
                 from src import account_secrets
                 existing = account_secrets.get_session_by_id(self._account_id)
-            self._client = TelegramClient(StringSession(existing), api_id, api_hash)
+            try:
+                session = StringSession(existing)
+            except ValueError:
+                self.error.emit(
+                    "session_unreadable",
+                    "The saved Telegram session is unreadable — select the "
+                    "account in Config → Accounts and click Sign in again.",
+                )
+                return
+            self._client = TelegramClient(session, api_id, api_hash)
             await self._client.connect()
             authorized = await self._client.is_user_authorized()
             self.connected.emit(bool(authorized))

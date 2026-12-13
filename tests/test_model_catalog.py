@@ -77,22 +77,26 @@ def test_fetch_failures_raise_catalog_error(provider, key, body):
         mc.fetch(provider, key, http_get=_get(body))
 
 
-def test_models_fall_back_to_builtin_names_with_no_cache():
-    assert mc.models("openai") == list(mc.FALLBACK["openai"])
+def test_nothing_is_offered_before_a_fetch():
+    assert mc.models("openai") == []
     assert mc.is_stale("openai")
 
 
-def test_refresh_caches_and_new_models_follow_the_builtin_ones():
+def test_refresh_caches_only_what_the_provider_listed():
     mc.refresh("openai", "KEY", http_get=_get(OPENAI_BODY))
-    assert mc.models("openai") == [
-        "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-6", "o4-mini",
-    ]
+    assert mc.models("openai") == ["gpt-6", "gpt-5-nano", "gpt-5", "o4-mini"]
     assert not mc.is_stale("openai")
     assert mc.is_stale("anthropic")          # per provider
-    # A dropdown's own recommended order wins.
-    assert mc.models("openai", first=["gpt-5-nano"])[0] == "gpt-5-nano"
     # The key is never written to the cache file.
     assert "KEY" not in mc.cache_path().read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("model", [
+    "gpt-4o", "gpt-4.1-mini", "gpt-5.4-pro", "gpt-live-1", "gpt-5-chat-latest",
+    "chatgpt-4o-latest", "gpt-5-search-api",
+])
+def test_models_the_app_cannot_call_are_not_offered(model):
+    assert not mc.usable_openai(model)
 
 
 def test_cache_goes_stale_after_the_ttl():
@@ -112,7 +116,7 @@ def test_corrupt_cache_reads_as_empty():
     p = mc.cache_path()
     p.parent.mkdir(parents=True)
     p.write_text("{not json", encoding="utf-8")
-    assert mc.models("anthropic") == list(mc.FALLBACK["anthropic"])
+    assert mc.models("anthropic") == []
     p.write_text(json.dumps({"openai": {"models": "oops", "fetched_at": 5}}), encoding="utf-8")
-    assert mc.models("openai") == list(mc.FALLBACK["openai"])
+    assert mc.models("openai") == []
     assert mc.is_stale("openai")
