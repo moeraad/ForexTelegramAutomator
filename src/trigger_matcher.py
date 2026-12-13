@@ -12,6 +12,14 @@ Layer 1 — DETERMINISTIC
   short phrases. State preconditions enforced per action_type so a
   CLOSE_FULL trigger doesn't fire without an open position.
 
+Guards (both layers) — these go to the interpreter instead of acting:
+  * the message names one of the profile's `other_instruments`;
+  * REINFORCE while the message gives the opposite direction;
+  * an entry command ("buy now") that the matched rules would not act on.
+  A similarity match (Layer 2) also never closes, adds to or reopens a
+  trade, moves it to break-even or cancels an order: profit reports read
+  almost the same as those instructions.
+
 Layer 2 — EMBEDDING
   When Layer 1 misses, embed the incoming message with OpenAI
   `text-embedding-3-small` and take cosine similarity vs the cached
@@ -41,6 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -114,6 +123,27 @@ _ALLOWED_ACTION_TYPES: frozenset[str] = frozenset({
     "TRIGGER_PARENT",
     "IGNORE_PARENT",
 })
+
+# Too costly to do on a resemblance. A profit report embeds close to "close
+# all trades" and to "move to break-even", and "sell now, small lots" close
+# to "buy now, double lots". Exact (Layer 1) matches may still emit these.
+_SIMILARITY_BLOCKED_TYPES: frozenset[str] = frozenset({
+    "CLOSE_FULL",
+    "CLOSE_PARTIAL",
+    "REINFORCE",
+    "REOPEN_LAST",
+    "MOVE_SL_BE",
+    "CANCEL_PENDING",
+})
+
+_DIRECTION_WORDS = {
+    "BUY": re.compile(r"\b(buy|long)\b|شراء", re.IGNORECASE),
+    "SELL": re.compile(r"\b(sell|short)\b|بيع", re.IGNORECASE),
+}
+
+_ENTRY_COMMAND_RE = re.compile(
+    r"\b(buy|sell)\s+(now|limit|stop)\b", re.IGNORECASE,
+)
 
 # Reply-intent meta-types: dispatch signals, never persisted as actions.
 _REPLY_INTENT_TYPES: frozenset[str] = frozenset({
@@ -217,6 +247,7 @@ class _ProfileCache:
     # until now() passes this, so a broken/rate-limited embedding endpoint
     # isn't hit once per message but still recovers on its own.
     embeddings_retry_after: float = 0.0
+    other_instruments: tuple[str, ...] = ()
 
 
 _cache: _ProfileCache | None = None
@@ -297,6 +328,10 @@ def match(
     # Layer 1 — deterministic.
     hits = _layer1_deterministic(norm_msg, cache.rules, ctx)
     if hits:
+        reason = _needs_interpreter(text, hits, ctx, cache.other_instruments)
+        if reason:
+            log.info("trigger_match deferred to interpreter: %s", reason)
+            return None
         actions = _build_actions(hits, ctx, cache.symbol)
         if actions:
             log.info(
@@ -327,9 +362,24 @@ def match(
         return []
 
     # Layer 2 — embedding similarity.
-    hit = _layer2_embedding(text, cache, ctx)
+    # Skip the embedding call when no rule could be emitted from it anyway.
+    may_act = any(
+        r.is_emittable and not _similarity_block_reason(r, cache.rules)
+        for r in cache.rules
+    )
+    hit = _layer2_embedding(text, cache, ctx) if may_act else None
     if hit is not None:
         rule, score = hit
+        reason = (
+            _similarity_block_reason(rule, cache.rules)
+            or _needs_interpreter(text, [rule], ctx, cache.other_instruments)
+        )
+        if reason:
+            log.info(
+                "trigger_match layer=embed score=%.3f deferred to "
+                "interpreter: %s", score, reason,
+            )
+            return None
         actions = _build_actions([rule], ctx, cache.symbol)
         if actions:
             log.info(
@@ -344,6 +394,48 @@ def match(
             return actions
 
     return None
+
+
+def _needs_interpreter(
+    text: str,
+    hits: list[TriggerRule],
+    ctx: MatchContext,
+    other_instruments: tuple[str, ...],
+) -> str:
+    """Why a match must not act on its own, or "" when it may.
+
+    A phrase can match while the rest of the message changes its meaning.
+    """
+    folded = text.casefold()
+    for name in other_instruments:
+        if name.casefold() in folded:
+            return f"names another instrument ({name})"
+    types = {h.action_type for h in hits}
+    if "REINFORCE" in types:
+        opposite = {"BUY": "SELL", "SELL": "BUY"}.get(ctx.open_position_side or "")
+        if opposite and _DIRECTION_WORDS[opposite].search(text):
+            return f"says {opposite} while a {ctx.open_position_side} is open"
+    elif _ENTRY_COMMAND_RE.search(text):
+        return "also carries an entry command"
+    return ""
+
+
+def _similarity_block_reason(
+    rule: TriggerRule, rules: list[TriggerRule],
+) -> str:
+    """Why a similarity hit on ``rule`` may not be emitted, or "".
+
+    Looks at every bucket of the trigger: emitting only the break-even half
+    of "move to break-even and close half" would drop the other half.
+    """
+    blocked = sorted({
+        r.action_type for r in rules
+        if r.norm_match_text == rule.norm_match_text
+        and r.action_type in _SIMILARITY_BLOCKED_TYPES
+    })
+    if blocked:
+        return f"a similarity match may not {'/'.join(blocked)}"
+    return ""
 
 
 def _classify_reply_intent(
@@ -893,6 +985,7 @@ def _load_cache() -> _ProfileCache | None:
         rules, symbol = _read_profile(path)
         _cache = _ProfileCache(
             path=path, mtime=mtime, rules=rules, symbol=symbol, embeddings=None,
+            other_instruments=_read_other_instruments(path),
         )
         log.info(
             "trigger_match cache loaded: path=%s symbol=%s rules=%d",
@@ -963,6 +1056,17 @@ def _read_profile(path: Path) -> tuple[list[TriggerRule], str]:
                 pending=pending,
             ))
     return out, symbol
+
+
+def _read_other_instruments(path: Path) -> tuple[str, ...]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ()
+    return tuple(
+        str(n).strip() for n in data.get("other_instruments") or []
+        if str(n).strip()
+    )
 
 
 def _resolve_match_text(
@@ -1055,6 +1159,7 @@ def test_match(
     ctx: MatchContext,
     symbol: str,
     db_path: "Path | None" = None,
+    other_instruments: tuple[str, ...] = (),
 ) -> TestMatchResult:
     """Run both matcher layers against in-memory triggers and return
     per-rule diagnostics — does NOT touch the live cache or DB.
@@ -1127,7 +1232,12 @@ def test_match(
                     and precondition_ok
                     and emittable
                 )
-                skipped = ""
+                blocked = (
+                    _similarity_block_reason(r, rules)
+                    or _needs_interpreter(text, [r], ctx, other_instruments)
+                )
+                would_fire = would_fire and not blocked
+                skipped = blocked
                 if not emittable:
                     skipped = "rule not emittable (phrase too short or unsupported action type)"
                 elif not precondition_ok:
@@ -1154,14 +1264,22 @@ def test_match(
             cur = best.get(r.action_type)
             if cur is None or len(r.norm_phrase) > len(cur.norm_phrase):
                 best[r.action_type] = r
-        actions = _build_actions(list(best.values()), ctx, symbol)
+        if not _needs_interpreter(
+            text, list(best.values()), ctx, other_instruments,
+        ):
+            actions = _build_actions(list(best.values()), ctx, symbol)
     else:
         suppressed_by = _layer1_ignore_match(norm_msg, rules)
         if suppressed_by is None and layer2_diag:
-            firing = [d for d in layer2_diag if d.would_fire]
-            if firing:
-                # layer2_diag is sorted by score desc; firing[0] wins.
-                actions = _build_actions([firing[0].rule], ctx, symbol)
+            # As in production: only the best-scoring candidate counts, so a
+            # blocked one does not hand over to the next.
+            candidates = [
+                d for d in layer2_diag
+                if d.rule.is_emittable
+                and _precondition_ok(d.rule.action_type, ctx)
+            ]
+            if candidates and candidates[0].would_fire:
+                actions = _build_actions([candidates[0].rule], ctx, symbol)
 
     return TestMatchResult(
         layer1=layer1_diag,

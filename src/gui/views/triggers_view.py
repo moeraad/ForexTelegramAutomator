@@ -577,8 +577,10 @@ class TriggersView(QWidget):
         try:
             data = profile_io.load_profile(self._active_profile_name())
             symbol = str(data.get("symbol") or "").strip()
+            others = tuple(data.get("other_instruments") or ())
         except Exception:
             symbol = ""
+            others = ()
 
         # Disable the button during the embedding call — Layer 2 makes
         # a network round-trip and can take 100-300 ms. Without a
@@ -594,6 +596,7 @@ class TriggersView(QWidget):
             result = trigger_matcher.test_match(
                 text, self._triggers, ctx, symbol,
                 db_path=self._stack.db_path,
+                other_instruments=others,
             )
         except Exception as e:  # noqa: BLE001 — must not break the editor
             self._test_verdict.setText(
