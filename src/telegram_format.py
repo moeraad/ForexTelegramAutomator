@@ -43,6 +43,21 @@ def render_action_notification(
             f"TPs:   {tps}\n\n"
             f"Source: \"{source_text[:120]}\"{reply}"
         )
+    if action_type == "ATTACH_SIGNAL":
+        tps = " / ".join(str(t) for t in payload.get("tps", []))
+        chart_note = (
+            "🖼 Levels read from the chart image\n\n"
+            if payload.get("comment") == "from chart image" else ""
+        )
+        return (
+            f"📎 ATTACH SIGNAL #{action_id}  (auto {when})\n\n"
+            f"{chart_note}"
+            f"{payload.get('side', '')} {payload.get('symbol', '')}\n"
+            f"Entry: {payload.get('entry_low')}–{payload.get('entry_high')}\n"
+            f"SL:    {payload.get('sl')}\n"
+            f"TPs:   {tps}\n\n"
+            f"Source: \"{source_text[:120]}\"{reply}"
+        )
     if action_type == "MODIFY":
         return (
             f"🔧 MODIFY #{action_id}  (auto {when})\n"

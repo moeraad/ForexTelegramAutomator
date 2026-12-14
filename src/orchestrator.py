@@ -289,8 +289,71 @@ def process_message(
     reply_to_tg_message_id: int | None = None,
     image_bytes: bytes | None = None,
     has_image: bool = False,
+    chart_attach_background: bool = True,
 ) -> list[int]:
     """Insert message, call AI, validate + persist actions. Returns inserted action IDs.
+
+    After the text pipeline, a message carrying a chart image may start
+    the chart pass (``src.chart_attach``): when an OPEN_INSTANT trade is
+    still waiting for its levels, the chart's SL/TPs are read and queued
+    as ATTACH_SIGNAL in a background thread. The ids it inserts later are
+    not part of the return value.
+    """
+    already_seen = image_bytes is not None and conn.execute(
+        "SELECT 1 FROM messages WHERE chat_id=? AND tg_message_id=?",
+        (chat_id, tg_message_id),
+    ).fetchone() is not None
+    ids = _process_message_core(
+        conn, ai, tg_message_id, chat_id, sender, text, ai_log_path,
+        auto_execute_delay_sec,
+        is_backfill=is_backfill, triage=triage, profile=profile,
+        source_channel_id=source_channel_id, route_id=route_id,
+        halted=halted,
+        failover_from_destination_id=failover_from_destination_id,
+        reply_to_tg_message_id=reply_to_tg_message_id,
+        image_bytes=image_bytes, has_image=has_image,
+    )
+    if image_bytes is not None and not (already_seen or is_backfill or halted):
+        from src import chart_attach
+        tags = {}
+        if source_channel_id:
+            tags["source_channel_id"] = source_channel_id
+        if route_id:
+            tags["route_id"] = route_id
+        chart_attach.maybe_start(
+            conn, ai,
+            msg_id=None, chat_id=chat_id, tg_message_id=tg_message_id,
+            text=text, image_bytes=image_bytes, inserted_ids=ids,
+            symbol=(profile.symbol if profile is not None else "XAUUSD"),
+            auto_execute_delay_sec=auto_execute_delay_sec,
+            ai_log_path=ai_log_path, log_tags=tags,
+            background=chart_attach_background,
+        )
+    return ids
+
+
+def _process_message_core(
+    conn: sqlite3.Connection,
+    ai: AIClient,
+    tg_message_id: int,
+    chat_id: int,
+    sender: str,
+    text: str,
+    ai_log_path: Path | str,
+    auto_execute_delay_sec: int,
+    *,
+    is_backfill: bool = False,
+    triage: TriageClient | None = None,
+    profile: ProfileContext | None = None,
+    source_channel_id: str = "",
+    route_id: str = "",
+    halted: bool = False,
+    failover_from_destination_id: str = "",
+    reply_to_tg_message_id: int | None = None,
+    image_bytes: bytes | None = None,
+    has_image: bool = False,
+) -> list[int]:
+    """The text pipeline behind ``process_message``.
 
     ``profile`` (Step 3 of multi-channel plan): when provided, the AI/triage
     system prompts, target symbol, and prefilter rules all come from this

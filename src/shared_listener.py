@@ -43,6 +43,63 @@ from src.logging_setup import configure_logging
 log = configure_logging("shared_listener")
 
 
+# Largest chart image sent on to the API. Telegram photos are a few
+# hundred KB; anything bigger is not a chart screenshot.
+_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+def _has_photo(msg) -> bool:
+    if getattr(msg, "photo", None):
+        return True
+    media = getattr(msg, "media", None)
+    return media is not None and getattr(media, "photo", None) is not None
+
+
+async def _download_photo_b64(msg) -> str | None:
+    """Download the message's photo and return it base64-encoded, or None.
+
+    Best effort: no photo, an oversized photo or a failed download all
+    return None, so a download problem never stops the text from being
+    processed.
+    """
+    if msg is None or not _has_photo(msg):
+        return None
+    try:
+        raw = await msg.download_media(bytes)
+    except Exception:
+        log.warning(
+            "tg_msg_id=%s photo download failed — continuing without image",
+            getattr(msg, "id", "?"), exc_info=True,
+        )
+        return None
+    if not raw:
+        return None
+    if len(raw) > _MAX_IMAGE_BYTES:
+        log.warning(
+            "tg_msg_id=%s photo too large (%d bytes) — skipping image",
+            getattr(msg, "id", "?"), len(raw),
+        )
+        return None
+    import base64
+    return base64.b64encode(raw).decode()
+
+
+def _album_parts(messages: list) -> tuple[object | None, str, object | None]:
+    """Merge a Telegram album into (message to report, caption, photo).
+
+    The reported message is the one carrying the caption (else the
+    first part), so its id is the one the channel's replies point at.
+    The photo is the first part that has one.
+    """
+    if not messages:
+        return None, "", None
+    captioned = [m for m in messages if (getattr(m, "message", "") or "").strip()]
+    text = "\n".join((m.message or "").strip() for m in captioned)
+    lead = captioned[0] if captioned else messages[0]
+    photo = next((m for m in messages if _has_photo(m)), None)
+    return lead, text, photo
+
+
 def _resolve_config_or_none() -> AppConfig | None:
     """Load the config if present; return None if absent / unreadable.
 
@@ -397,120 +454,157 @@ async def _run_multi_channel(
         chat_id: int, ch: Channel,
         routes: list[tuple[Path, _ApiDispatchTarget]],
     ):
+        async def _dispatch(
+            *, msg, text: str, image_b64: str | None, sender_name: str,
+        ) -> None:
+            """Fan one channel message (text + optional chart image) out
+            to every enabled route. Shared by the single-message and the
+            album handlers so both take the same path."""
+            received_at = datetime.now(timezone.utc).isoformat()
+            # Telethon: reply_to_msg_id is set when this message is
+            # a reply to a prior one in the same chat. Capture it so
+            # state_summary can prepend the parent text — lets the
+            # AI resolve pronouns like "cancel that order" against
+            # the message they reference.
+            reply_to_id = getattr(msg, "reply_to_msg_id", None)
+            if reply_to_id is None:
+                reply_to_obj = getattr(msg, "reply_to", None)
+                if reply_to_obj is not None:
+                    reply_to_id = getattr(
+                        reply_to_obj, "reply_to_msg_id", None,
+                    )
+            log.info(
+                "recv ch=%s (chat_id=%s) tg_msg_id=%s reply_to=%s "
+                "routes=%d image=%s text=%r",
+                ch.id, chat_id, msg.id, reply_to_id, len(routes),
+                "yes" if image_b64 else "no", text[:80],
+            )
+
+            # Step 11: fan out to ALL enabled routes in parallel.
+            # asyncio.gather with return_exceptions ensures one
+            # slow/failing destination doesn't block the rest.
+            # Each leg is its own _post_incoming_message call with
+            # its own retry/backoff (route_id distinguishes legs).
+            # Step 21: when the primary fails AND a fallback is
+            # configured on the route, retry against the fallback
+            # destination. Returns (route_id, ok, used_fallback).
+            async def _post_one(
+                target: _ApiDispatchTarget,
+            ) -> tuple[str, bool, bool]:
+                ok = await asyncio.to_thread(
+                    lambda: _post_incoming_message(
+                        target,
+                        tg_chat_id=chat_id,
+                        tg_message_id=msg.id,
+                        text=text,
+                        sender=sender_name,
+                        received_at=received_at,
+                        is_backfill=False,
+                        reply_to_tg_message_id=reply_to_id,
+                        image_b64=image_b64,
+                    )
+                )
+                if ok or target.fallback is None:
+                    return (
+                        target.route_id or "(no route_id)",
+                        ok, False,
+                    )
+                # Primary failed AND fallback is configured: retry.
+                # The fallback POST carries failover_from_destination_id
+                # so the receiving API can tag the action.
+                log.warning(
+                    "primary POST failed ch=%s route=%s; trying "
+                    "fallback %s",
+                    ch.id, target.route_id,
+                    target.fallback.destination_id,
+                )
+                fb_ok = await asyncio.to_thread(
+                    lambda: _post_incoming_message(
+                        target.fallback,
+                        tg_chat_id=chat_id,
+                        tg_message_id=msg.id,
+                        text=text,
+                        sender=sender_name,
+                        received_at=received_at,
+                        is_backfill=False,
+                        failover_from_destination_id=target.destination_id,
+                        reply_to_tg_message_id=reply_to_id,
+                        image_b64=image_b64,
+                    )
+                )
+                return (
+                    target.route_id or "(no route_id)",
+                    fb_ok, fb_ok,  # used_fallback iff the retry succeeded
+                )
+
+            results = await asyncio.gather(
+                *[_post_one(target) for _, target in routes],
+                return_exceptions=True,
+            )
+            for r in results:
+                if isinstance(r, BaseException):
+                    log.exception(
+                        "fan-out leg crashed for ch=%s tg_msg_id=%s: %r",
+                        ch.id, msg.id, r,
+                    )
+                    continue
+                route_id, ok, used_fb = r
+                if ok and used_fb:
+                    log.info(
+                        "dispatched ch=%s tg_msg_id=%s route=%s "
+                        "via FAILOVER",
+                        ch.id, msg.id, route_id,
+                    )
+                elif ok:
+                    log.info(
+                        "dispatched ch=%s tg_msg_id=%s route=%s",
+                        ch.id, msg.id, route_id,
+                    )
+                else:
+                    log.warning(
+                        "DROPPED ch=%s tg_msg_id=%s route=%s "
+                        "(API unreachable, fallback %s)",
+                        ch.id, msg.id, route_id,
+                        "also failed" if used_fb else "absent",
+                    )
+
         @client.on(events.NewMessage(chats=chat_id))
         async def _handler(event):
             await ready.wait()
             try:
                 msg = event.message
-                text = msg.message or ""
+                # Album parts (a photo and its caption posted together)
+                # each fire NewMessage too. The Album handler below sends
+                # the whole album as ONE message, so skip the parts here.
+                if getattr(msg, "grouped_id", None):
+                    return
                 sender_name = await _resolve_sender(event)
-                received_at = datetime.now(timezone.utc).isoformat()
-                # Telethon: reply_to_msg_id is set when this message is
-                # a reply to a prior one in the same chat. Capture it so
-                # state_summary can prepend the parent text — lets the
-                # AI resolve pronouns like "cancel that order" against
-                # the message they reference.
-                reply_to_id = getattr(msg, "reply_to_msg_id", None)
-                if reply_to_id is None:
-                    reply_to_obj = getattr(msg, "reply_to", None)
-                    if reply_to_obj is not None:
-                        reply_to_id = getattr(
-                            reply_to_obj, "reply_to_msg_id", None,
-                        )
-                log.info(
-                    "recv ch=%s (chat_id=%s) tg_msg_id=%s reply_to=%s "
-                    "routes=%d text=%r",
-                    ch.id, chat_id, msg.id, reply_to_id, len(routes),
-                    text[:80],
+                image_b64 = await _download_photo_b64(msg)
+                await _dispatch(
+                    msg=msg, text=msg.message or "",
+                    image_b64=image_b64, sender_name=sender_name,
                 )
-
-                # Step 11: fan out to ALL enabled routes in parallel.
-                # asyncio.gather with return_exceptions ensures one
-                # slow/failing destination doesn't block the rest.
-                # Each leg is its own _post_incoming_message call with
-                # its own retry/backoff (route_id distinguishes legs).
-                # Step 21: when the primary fails AND a fallback is
-                # configured on the route, retry against the fallback
-                # destination. Returns (route_id, ok, used_fallback).
-                async def _post_one(
-                    target: _ApiDispatchTarget,
-                ) -> tuple[str, bool, bool]:
-                    ok = await asyncio.to_thread(
-                        lambda: _post_incoming_message(
-                            target,
-                            tg_chat_id=chat_id,
-                            tg_message_id=msg.id,
-                            text=text,
-                            sender=sender_name,
-                            received_at=received_at,
-                            is_backfill=False,
-                            reply_to_tg_message_id=reply_to_id,
-                        )
-                    )
-                    if ok or target.fallback is None:
-                        return (
-                            target.route_id or "(no route_id)",
-                            ok, False,
-                        )
-                    # Primary failed AND fallback is configured: retry.
-                    # The fallback POST carries failover_from_destination_id
-                    # so the receiving API can tag the action.
-                    log.warning(
-                        "primary POST failed ch=%s route=%s; trying "
-                        "fallback %s",
-                        ch.id, target.route_id,
-                        target.fallback.destination_id,
-                    )
-                    fb_ok = await asyncio.to_thread(
-                        lambda: _post_incoming_message(
-                            target.fallback,
-                            tg_chat_id=chat_id,
-                            tg_message_id=msg.id,
-                            text=text,
-                            sender=sender_name,
-                            received_at=received_at,
-                            is_backfill=False,
-                            failover_from_destination_id=target.destination_id,
-                            reply_to_tg_message_id=reply_to_id,
-                        )
-                    )
-                    return (
-                        target.route_id or "(no route_id)",
-                        fb_ok, fb_ok,  # used_fallback iff the retry succeeded
-                    )
-
-                results = await asyncio.gather(
-                    *[_post_one(target) for _, target in routes],
-                    return_exceptions=True,
-                )
-                for r in results:
-                    if isinstance(r, BaseException):
-                        log.exception(
-                            "fan-out leg crashed for ch=%s tg_msg_id=%s: %r",
-                            ch.id, msg.id, r,
-                        )
-                        continue
-                    route_id, ok, used_fb = r
-                    if ok and used_fb:
-                        log.info(
-                            "dispatched ch=%s tg_msg_id=%s route=%s "
-                            "via FAILOVER",
-                            ch.id, msg.id, route_id,
-                        )
-                    elif ok:
-                        log.info(
-                            "dispatched ch=%s tg_msg_id=%s route=%s",
-                            ch.id, msg.id, route_id,
-                        )
-                    else:
-                        log.warning(
-                            "DROPPED ch=%s tg_msg_id=%s route=%s "
-                            "(API unreachable, fallback %s)",
-                            ch.id, msg.id, route_id,
-                            "also failed" if used_fb else "absent",
-                        )
             except Exception:
                 log.exception("handler crashed for ch=%s", ch.id)
+
+        @client.on(events.Album(chats=chat_id))
+        async def _album_handler(event):
+            await ready.wait()
+            try:
+                msg, text, photo_msg = _album_parts(list(event.messages))
+                if msg is None:
+                    return
+                sender_name = await _resolve_sender(msg)
+                image_b64 = (
+                    await _download_photo_b64(photo_msg)
+                    if photo_msg is not None else None
+                )
+                await _dispatch(
+                    msg=msg, text=text,
+                    image_b64=image_b64, sender_name=sender_name,
+                )
+            except Exception:
+                log.exception("album handler crashed for ch=%s", ch.id)
         return _handler
 
     for chat_id, (ch, routes) in targets.items():

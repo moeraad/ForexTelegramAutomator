@@ -931,6 +931,44 @@ _TUNING_SECTIONS: list[tuple[str, list[_Field]]] = [
                ),
                opts=(10, 10000)),
     ]),
+    ("CHART IMAGE ATTACH", [
+        _Field("chart_attach_enabled", "Read SL/TPs from chart images", "bool",
+               tooltip=(
+                   "When a bare 'BUY' / 'SELL' opened a trade with only "
+                   "an emergency SL, read the SL and TPs from a chart "
+                   "image posted with it or after it, and attach them. "
+                   "Readings that fail the safety checks are DMed to "
+                   "you and the emergency SL stays. Default on."
+               )),
+        _Field("chart_attach_window_min", "Image counts for (min)", "int",
+               tooltip=(
+                   "A chart image is matched to the bare BUY/SELL trade "
+                   "opened at most this many minutes earlier. Default 30."
+               ),
+               opts=(1, 240)),
+        _Field("chart_attach_wait_sec", "Wait for trade to open (s)", "int",
+               tooltip=(
+                   "When the image comes in the same message as 'sell "
+                   "now', the trade may not be open yet when the chart "
+                   "is read. Wait up to this long for it. Default 90."
+               ),
+               opts=(5, 600)),
+        _Field("chart_attach_max_entry_gap", "Max entry gap from fill ($)", "float",
+               tooltip=(
+                   "Reject the reading when the chart's entry zone is "
+                   "further than this from the price the trade actually "
+                   "filled at. Catches misread digits. Default 10.0."
+               ),
+               opts=(0.5, 100.0, 0.5)),
+        _Field("chart_attach_max_sl_risk_mult", "Max chart SL × emergency SL", "float",
+               tooltip=(
+                   "Reject the reading when the chart's SL is further "
+                   "from the fill than this many times the emergency "
+                   "SL distance, so a misread can't add much risk. "
+                   "Default 1.5."
+               ),
+               opts=(0.5, 5.0, 0.1)),
+    ]),
     ("TRADING STYLE", [
         _Field("trading_style", "Default style", "choice",
                tooltip=(

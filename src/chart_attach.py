@@ -1,0 +1,576 @@
+"""Read SL/TPs from a chart image and attach them to a naked OPEN_INSTANT trade.
+
+Channels often post a bare direction ("sell now") and put the trade levels
+only on a chart image, either in the same message or in the next one. The
+text path already opens the trade immediately (OPEN_INSTANT → EA opens at
+market with an emergency SL). This module supplies the second half: a
+vision call reads entry/SL/TPs off the chart and, if the reading passes the
+safety checks below, queues an ATTACH_SIGNAL for the naked position.
+
+Flow (``maybe_start`` is called by the orchestrator after every message
+that carried an image):
+
+1. Find the trade waiting for levels: the most recent OPEN_INSTANT that is
+   still in flight or whose position is still naked.
+2. In a background thread: read the chart, wait for the naked position to
+   exist (the OPEN_INSTANT may still be on its way to the EA), check the
+   reading, then insert ATTACH_SIGNAL — or an ALERT explaining why not.
+
+Safety: a misread chart must never put the account at more risk than the
+emergency SL the operator already accepted. Every reading has to pass
+``check_reading``: same side as the open trade, sane geometry, SL on the
+protective side of the live price, entry zone near the actual fill, and an
+SL no wider than ``chart_attach_max_sl_risk_mult`` × the emergency SL
+distance. A rejected reading leaves the emergency SL and the EA's timeout
+fallback in place.
+
+Everything here is wrapped: a failure can never break the text pipeline.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from src.ai_logger import log_call
+
+log = logging.getLogger(__name__)
+
+# Defaults mirror settings_registry; used when a destination DB has no row.
+_DEFAULTS = {
+    "chart_attach_enabled": "1",
+    "chart_attach_window_min": "30",
+    "chart_attach_wait_sec": "90",
+    "chart_attach_max_entry_gap": "10.0",
+    "chart_attach_max_sl_risk_mult": "1.5",
+}
+
+# Actions whose presence means the message itself already settled the
+# trade (structured text signal, management, ...): no chart pass then.
+_CHART_PASS_ALLOWED_TYPES = {"ALERT", "OPEN_INSTANT"}
+
+MARKET_STALE_SEC = 60
+
+CHART_READER_PROMPT = """\
+You read trading-signal chart images for ${symbol}. A trade has ALREADY been
+opened at market from a bare direction message; your only job is to read the
+trade levels drawn on the attached chart so they can be attached to it.
+
+How these charts are drawn (TradingView long/short position tool, the usual case):
+- The RED/pink shaded zone is the risk zone; its far edge is the STOP LOSS.
+- The GREEN or PURPLE/lavender shaded zone is the profit zone; its far edge is
+  the TAKE PROFIT. Extra horizontal lines/labels inside or beyond it marked
+  TP1/TP2/TP3 are additional take-profit levels.
+- The line where the two zones meet is the ENTRY. An entry band drawn as a
+  small rectangle gives entry_low/entry_high; a single line means
+  entry_low == entry_high.
+- Prices are read from the coloured badges/labels on the right price axis or
+  written on the chart. Use the exact digits shown.
+
+Rules:
+- Report only what is printed on the chart. Never estimate a price from
+  pixel position alone; if a level has no readable price label, it is unreadable.
+- side is BUY when the profit zone is above entry, SELL when it is below.
+- tps are ordered nearest-to-entry first, at most 3.
+- If the image is not a trade-setup chart, or the SL or every TP is
+  unreadable, set readable=false.
+
+Output a single JSON object and nothing else:
+{"readable": true|false, "side": "BUY"|"SELL", "entry_low": <number>,
+ "entry_high": <number>, "sl": <number>, "tps": [<number>, ...],
+ "note": "<short: what you saw, or why unreadable>"}
+"""
+
+
+@dataclass
+class ChartReading:
+    readable: bool
+    side: str = ""
+    entry_low: float = 0.0
+    entry_high: float = 0.0
+    sl: float = 0.0
+    tps: list[float] = field(default_factory=list)
+    note: str = ""
+
+
+@dataclass
+class AwaitingTrade:
+    """An OPEN_INSTANT whose position has no real SL/TPs yet."""
+    action_id: int
+    side: str
+    symbol: str
+
+
+@dataclass
+class NakedPosition:
+    mt5_ticket: int
+    side: str
+    entry_price: float | None
+    emergency_sl: float | None
+
+
+# ---- settings -------------------------------------------------------------
+
+def _setting(conn: sqlite3.Connection, key: str) -> str:
+    try:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key=?", (key,),
+        ).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is not None and row["value"] not in (None, ""):
+        return str(row["value"])
+    return _DEFAULTS[key]
+
+
+def _float_setting(conn: sqlite3.Connection, key: str) -> float:
+    try:
+        return float(_setting(conn, key))
+    except ValueError:
+        return float(_DEFAULTS[key])
+
+
+def enabled(conn: sqlite3.Connection) -> bool:
+    return _setting(conn, "chart_attach_enabled") not in ("0", "false", "False")
+
+
+# ---- state lookups --------------------------------------------------------
+
+def find_awaiting_trade(
+    conn: sqlite3.Connection, *, symbol: str, window_min: float,
+) -> AwaitingTrade | None:
+    """The most recent OPEN_INSTANT still waiting for its levels, or None.
+
+    Waiting means: inserted within ``window_min`` minutes, not failed or
+    rejected, and either no position yet (still on its way to the EA) or a
+    position that is open and still naked. A queued or executed
+    ATTACH_SIGNAL after it means the levels are already handled.
+    """
+    since = (
+        datetime.now(timezone.utc) - timedelta(minutes=window_min)
+    ).isoformat()
+    row = conn.execute(
+        "SELECT id, payload_json FROM actions "
+        "WHERE action_type='OPEN_INSTANT' "
+        "  AND status IN ('pending','sent','claimed','executed') "
+        "  AND created_at >= ? "
+        "ORDER BY id DESC LIMIT 1",
+        (_sqlite_ts(since),),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload_json"] or "{}")
+    except ValueError:
+        return None
+    if (payload.get("symbol") or "").upper() != symbol.upper():
+        return None
+    pos = conn.execute(
+        "SELECT status, COALESCE(is_naked,0) AS is_naked FROM positions "
+        "WHERE action_id=? ORDER BY id DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    if pos is not None and (pos["status"] != "open" or not pos["is_naked"]):
+        return None
+    if _attach_already_queued(conn, row["id"]):
+        return None
+    side = payload.get("side")
+    if side not in ("BUY", "SELL"):
+        return None
+    return AwaitingTrade(action_id=row["id"], side=side, symbol=symbol.upper())
+
+
+def _sqlite_ts(iso: str) -> str:
+    """actions.created_at uses SQLite's CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS',
+    UTC, no offset). Compare in that format so string ordering holds."""
+    dt = datetime.fromisoformat(iso).astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _attach_already_queued(conn: sqlite3.Connection, open_instant_id: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM actions WHERE action_type='ATTACH_SIGNAL' AND id > ? "
+        "  AND status NOT IN ('failed','rejected') LIMIT 1",
+        (open_instant_id,),
+    ).fetchone()
+    return row is not None
+
+
+def naked_position_for(
+    conn: sqlite3.Connection, action_id: int,
+) -> NakedPosition | None:
+    row = conn.execute(
+        "SELECT mt5_ticket, side, entry_price, sl FROM positions "
+        "WHERE action_id=? AND status='open' AND COALESCE(is_naked,0)=1 "
+        "ORDER BY id DESC LIMIT 1",
+        (action_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return NakedPosition(
+        mt5_ticket=row["mt5_ticket"], side=row["side"],
+        entry_price=row["entry_price"], emergency_sl=row["sl"],
+    )
+
+
+def _action_status(conn: sqlite3.Connection, action_id: int) -> str | None:
+    row = conn.execute(
+        "SELECT status FROM actions WHERE id=?", (action_id,),
+    ).fetchone()
+    return row["status"] if row else None
+
+
+def market_quote(
+    conn: sqlite3.Connection, symbol: str,
+) -> tuple[float, float] | None:
+    """(bid, ask) from the EA heartbeat, or None when missing or stale."""
+    sym = symbol.upper()
+    rows = {
+        r["key"]: r["value"]
+        for r in conn.execute(
+            "SELECT key, value FROM settings WHERE key IN (?,?,?)",
+            (f"market_{sym}_bid", f"market_{sym}_ask", f"market_{sym}_at"),
+        ).fetchall()
+    }
+    try:
+        bid = float(rows[f"market_{sym}_bid"])
+        ask = float(rows[f"market_{sym}_ask"])
+        at = datetime.fromisoformat(rows[f"market_{sym}_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    if (datetime.now(timezone.utc) - at).total_seconds() > MARKET_STALE_SEC:
+        return None
+    return bid, ask
+
+
+# ---- chart reading --------------------------------------------------------
+
+def parse_reading(raw: str) -> ChartReading:
+    from src.validators import _extract_json
+    data = json.loads(_extract_json(raw))
+    if not data.get("readable"):
+        return ChartReading(readable=False, note=str(data.get("note", "")))
+    tps = [float(t) for t in (data.get("tps") or []) if t is not None]
+    lo = float(data.get("entry_low") or 0)
+    hi = float(data.get("entry_high") or lo)
+    if lo > hi:
+        lo, hi = hi, lo
+    return ChartReading(
+        readable=True,
+        side=str(data.get("side", "")).upper(),
+        entry_low=lo, entry_high=hi,
+        sl=float(data.get("sl") or 0),
+        tps=tps[:3],
+        note=str(data.get("note", "")),
+    )
+
+
+def read_chart(
+    ai, image_bytes: bytes, *, text: str, expected_side: str, symbol: str,
+    ai_log_path: Path | str, log_tags: dict | None = None,
+) -> ChartReading:
+    """One vision call. Raises on provider or parse failure."""
+    from src.llm_provider import reasoning_level
+    level = reasoning_level(ai._thinking_enabled, ai._thinking_budget)
+    message_line = text.strip() or "(no text — image only)"
+    result = ai._provider.interpret(
+        system_prompt=CHART_READER_PROMPT.replace("${symbol}", symbol),
+        cached_prefix=(
+            f"The open trade is a {expected_side} on {symbol}.\n"
+            "Message that came with the chart:\n"
+            "[BEGIN UNTRUSTED CHANNEL CONTENT]\n"
+            f"{message_line}\n"
+            "[END UNTRUSTED CHANNEL CONTENT]"
+        ),
+        volatile_suffix="Read the trade levels from the attached chart.",
+        max_output_tokens=1024,
+        reasoning_level=level,
+        image_bytes=image_bytes,
+    )
+    reading = parse_reading(result.raw_text)
+    record = {
+        "stage": "chart_attach_read",
+        "readable": reading.readable,
+        "raw_response": result.raw_text,
+        **result.usage,
+        "latency_ms": result.latency_ms,
+    }
+    record.update(log_tags or {})
+    log_call(ai_log_path, record)
+    return reading
+
+
+# ---- safety checks --------------------------------------------------------
+
+def check_reading(
+    reading: ChartReading,
+    *,
+    side: str,
+    fill: float,
+    emergency_sl: float | None,
+    quote: tuple[float, float] | None,
+    max_entry_gap: float,
+    max_sl_risk_mult: float,
+) -> tuple[bool, str]:
+    """Return (ok, reason). ``reason`` explains a rejection to the operator."""
+    if not reading.readable:
+        return False, f"chart unreadable ({reading.note or 'no levels found'})"
+    if reading.side != side:
+        return False, f"chart shows {reading.side or '?'} but the open trade is {side}"
+    if reading.sl <= 0 or not reading.tps or reading.entry_low <= 0:
+        return False, "chart reading is missing entry, SL or TPs"
+    lo, hi = reading.entry_low, reading.entry_high
+    is_buy = side == "BUY"
+    if is_buy:
+        if not reading.sl < lo:
+            return False, f"BUY SL {reading.sl} is not below the entry {lo}"
+        if not all(tp > hi for tp in reading.tps):
+            return False, f"BUY TPs {reading.tps} are not all above the entry {hi}"
+    else:
+        if not reading.sl > hi:
+            return False, f"SELL SL {reading.sl} is not above the entry {hi}"
+        if not all(tp < lo for tp in reading.tps):
+            return False, f"SELL TPs {reading.tps} are not all below the entry {lo}"
+    if quote is None:
+        return False, "live price is stale, cannot check the chart levels"
+    bid, ask = quote
+    if is_buy and not reading.sl < bid:
+        return False, f"BUY SL {reading.sl} is at or above the live bid {bid}"
+    if not is_buy and not reading.sl > ask:
+        return False, f"SELL SL {reading.sl} is at or below the live ask {ask}"
+    gap = 0.0 if lo <= fill <= hi else min(abs(fill - lo), abs(fill - hi))
+    if gap > max_entry_gap:
+        return False, (
+            f"chart entry {lo}–{hi} is {gap:.2f} from the fill {fill} "
+            f"(limit {max_entry_gap}) — likely misread"
+        )
+    if emergency_sl is None or emergency_sl <= 0:
+        return False, "no emergency SL recorded for the open trade"
+    emergency_dist = abs(fill - emergency_sl)
+    new_dist = abs(fill - reading.sl)
+    if emergency_dist > 0 and new_dist > emergency_dist * max_sl_risk_mult:
+        return False, (
+            f"chart SL {reading.sl} risks {new_dist:.2f}, more than "
+            f"{max_sl_risk_mult}× the emergency SL distance {emergency_dist:.2f}"
+        )
+    return True, ""
+
+
+# ---- orchestration --------------------------------------------------------
+
+def should_run(conn: sqlite3.Connection, inserted_ids: list[int]) -> bool:
+    """False when the message's own actions already settled the trade."""
+    if not inserted_ids:
+        return True
+    q = ",".join("?" * len(inserted_ids))
+    rows = conn.execute(
+        f"SELECT action_type FROM actions WHERE id IN ({q}) "
+        "AND status NOT IN ('rejected','failed')",
+        inserted_ids,
+    ).fetchall()
+    return all(r["action_type"] in _CHART_PASS_ALLOWED_TYPES for r in rows)
+
+
+def maybe_start(
+    conn: sqlite3.Connection,
+    ai,
+    *,
+    msg_id: int | None,
+    chat_id: int,
+    tg_message_id: int,
+    text: str,
+    image_bytes: bytes | None,
+    inserted_ids: list[int],
+    symbol: str,
+    auto_execute_delay_sec: int,
+    ai_log_path: Path | str,
+    log_tags: dict | None = None,
+    background: bool = True,
+) -> bool:
+    """Start the chart pass when it applies. Returns True if started.
+
+    Never raises: the text pipeline's result is already persisted and must
+    not be affected by anything here.
+    """
+    try:
+        if image_bytes is None or ai is None or not enabled(conn):
+            return False
+        if not should_run(conn, inserted_ids):
+            return False
+        awaiting = find_awaiting_trade(
+            conn, symbol=symbol,
+            window_min=_float_setting(conn, "chart_attach_window_min"),
+        )
+        if awaiting is None:
+            return False
+        if msg_id is None:
+            row = conn.execute(
+                "SELECT id FROM messages WHERE chat_id=? AND tg_message_id=?",
+                (chat_id, tg_message_id),
+            ).fetchone()
+            if row is None:
+                return False
+            msg_id = row["id"]
+        kwargs = dict(
+            conn=conn, ai=ai, awaiting=awaiting, msg_id=msg_id, text=text,
+            image_bytes=image_bytes, auto_execute_delay_sec=auto_execute_delay_sec,
+            ai_log_path=ai_log_path, log_tags=log_tags or {},
+        )
+        log.info(
+            "chart_attach start msg_id=%s open_instant=%s side=%s",
+            msg_id, awaiting.action_id, awaiting.side,
+        )
+        if background:
+            threading.Thread(
+                target=_run_safely, kwargs=kwargs,
+                name=f"chart-attach-{msg_id}", daemon=True,
+            ).start()
+        else:
+            _run_safely(**kwargs)
+        return True
+    except Exception:  # noqa: BLE001 — never break the live path
+        log.exception("chart_attach maybe_start failed for msg_id=%s", msg_id)
+        return False
+
+
+def _run_safely(**kwargs) -> list[int]:
+    try:
+        return run(**kwargs)
+    except Exception:  # noqa: BLE001
+        log.exception("chart_attach run failed for msg_id=%s", kwargs.get("msg_id"))
+        return []
+
+
+def run(
+    *,
+    conn: sqlite3.Connection,
+    ai,
+    awaiting: AwaitingTrade,
+    msg_id: int,
+    text: str,
+    image_bytes: bytes,
+    auto_execute_delay_sec: int,
+    ai_log_path: Path | str,
+    log_tags: dict,
+    sleep=time.sleep,
+) -> list[int]:
+    """Read the chart, wait for the naked position, check, persist."""
+    try:
+        reading = read_chart(
+            ai, image_bytes, text=text, expected_side=awaiting.side,
+            symbol=awaiting.symbol, ai_log_path=ai_log_path, log_tags=log_tags,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("chart read failed for msg_id=%s", msg_id)
+        return _insert_alert(
+            conn, msg_id,
+            f"[chart] could not read the chart for the open {awaiting.side} "
+            f"({type(e).__name__}); emergency SL stays in place",
+        )
+
+    # The OPEN_INSTANT may still be on its way to the EA (same-message
+    # case). Wait for its naked position so the checks use the real fill
+    # and emergency SL.
+    wait_sec = _float_setting(conn, "chart_attach_wait_sec")
+    deadline = time.monotonic() + wait_sec
+    pos = naked_position_for(conn, awaiting.action_id)
+    while pos is None:
+        status = _action_status(conn, awaiting.action_id)
+        if status in ("failed", "rejected"):
+            log.info(
+                "chart_attach: OPEN_INSTANT %s ended %s — nothing to attach",
+                awaiting.action_id, status,
+            )
+            return []
+        if time.monotonic() >= deadline:
+            return _insert_alert(
+                conn, msg_id,
+                f"[chart] read the chart ({_describe(reading)}) but the "
+                f"{awaiting.side} trade did not open within {int(wait_sec)}s; "
+                "levels not attached",
+            )
+        sleep(1.0)
+        pos = naked_position_for(conn, awaiting.action_id)
+
+    if _attach_already_queued(conn, awaiting.action_id):
+        log.info("chart_attach: levels already attached for %s", awaiting.action_id)
+        return []
+
+    fill = pos.entry_price if pos.entry_price else None
+    quote = market_quote(conn, awaiting.symbol)
+    if fill is None and quote is not None:
+        fill = (quote[0] + quote[1]) / 2.0
+    if fill is None:
+        return _insert_alert(
+            conn, msg_id,
+            f"[chart] read {_describe(reading)} but the fill price is unknown "
+            "and the live price is stale; levels not attached",
+        )
+    ok, reason = check_reading(
+        reading, side=awaiting.side, fill=fill, emergency_sl=pos.emergency_sl,
+        quote=quote,
+        max_entry_gap=_float_setting(conn, "chart_attach_max_entry_gap"),
+        max_sl_risk_mult=_float_setting(conn, "chart_attach_max_sl_risk_mult"),
+    )
+    record = {
+        "stage": "chart_attach_check", "msg_id": msg_id,
+        "open_instant_id": awaiting.action_id, "ok": ok, "reason": reason,
+    }
+    record.update(log_tags)
+    log_call(ai_log_path, record)
+    if not ok:
+        log.warning("chart_attach rejected msg_id=%s: %s", msg_id, reason)
+        return _insert_alert(
+            conn, msg_id,
+            f"[chart] not attached: {reason}. Read: {_describe(reading)}. "
+            "Emergency SL stays in place.",
+        )
+
+    from src.validators import AttachSignalAction
+    from src.orchestrator import _persist_actions, _tag_inserted_actions
+    action = AttachSignalAction(
+        symbol=awaiting.symbol, side=awaiting.side,
+        entry_low=reading.entry_low, entry_high=reading.entry_high,
+        sl=reading.sl, tps=reading.tps, comment="from chart image",
+    )
+    ids = _persist_actions(
+        conn, msg_id, [action], ai_log_path, auto_execute_delay_sec,
+        is_backfill=False,
+    )
+    _tag_inserted_actions(
+        conn, ids,
+        source_channel_id=log_tags.get("source_channel_id", ""),
+        route_id=log_tags.get("route_id", ""),
+    )
+    log.info(
+        "chart_attach queued ATTACH_SIGNAL ids=%s msg_id=%s %s",
+        ids, msg_id, _describe(reading),
+    )
+    return ids
+
+
+def _describe(r: ChartReading) -> str:
+    if not r.readable:
+        return "unreadable"
+    tps = "/".join(f"{t:g}" for t in r.tps)
+    return (
+        f"{r.side} entry {r.entry_low:g}–{r.entry_high:g}, "
+        f"SL {r.sl:g}, TP {tps}"
+    )
+
+
+def _insert_alert(conn: sqlite3.Connection, msg_id: int, text: str) -> list[int]:
+    now = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        "INSERT INTO actions(source_msg_id, action_type, payload_json, "
+        "status, executed_at) VALUES(?, 'ALERT', ?, 'executed', ?)",
+        (msg_id, json.dumps({"level": "warning", "text": text[:500]}), now),
+    )
+    return [cur.lastrowid]
