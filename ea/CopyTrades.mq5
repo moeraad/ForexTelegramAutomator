@@ -75,6 +75,17 @@ input int    EvaluationWaitMs        = 8000;
 input int    EvaluationPollMs        = 500;
 input int    SlippagePoints          = 50;
 input string Symbol_Override         = "XAUUSD";
+// Symbol name reported to the API (prices, candles, snapshots, positions,
+// last_closed lookups). The Python side keys everything on the plain
+// profile symbol ("XAUUSD"), so a broker that suffixes it ("XAUUSD+",
+// "XAUUSD.m") sets Symbol_Override to the broker name and leaves this as
+// the plain one. Broker calls (orders, quotes, indicators) always use
+// Symbol_Override. Blank = same as Symbol_Override.
+input string Api_Symbol              = "XAUUSD";
+
+string ApiSymbol() {
+   return (Api_Symbol == "") ? Symbol_Override : Api_Symbol;
+}
 // Channel / stack label rendered next to "COPYTRADES" in the dashboard
 // header. Pure display; doesn't affect routing or any logic. Set this
 // per instance so an operator running both SMC and Forex Engineer EAs on
@@ -346,7 +357,7 @@ int OnInit() {
    // stale-detection path — same behaviour as before this sentinel existed.
    string stateBody = StringFormat(
       "{\"symbol\":\"%s\",\"enabled\":%s}",
-      Symbol_Override, EnableMarketSnapshot ? "true" : "false");
+      ApiSymbol(), EnableMarketSnapshot ? "true" : "false");
    string sresp;
    HttpPostJson(ApiBaseUrl + "/market/snapshot/state", stateBody, sresp);
 
@@ -432,7 +443,7 @@ void HeartbeatMarketPrice() {
    string body = StringFormat(
       "{\"symbol\":\"%s\",\"bid\":%.5f,\"ask\":%.5f,"
       "\"account_balance\":%.2f,\"account_equity\":%.2f}",
-      Symbol_Override, bid, ask, bal, eq
+      ApiSymbol(), bid, ask, bal, eq
    );
    string resp; int status;
    HttpPostJsonWithStatus(ApiBaseUrl + "/market/price", body, resp, status);
@@ -477,7 +488,7 @@ void PublishCandles() {
 
    string body = StringFormat(
       "{\"symbol\":\"%s\",\"timeframe\":\"%s\",\"bars\":%s}",
-      Symbol_Override, TimeframeName(CandleTimeframe), bars);
+      ApiSymbol(), TimeframeName(CandleTimeframe), bars);
    string resp; int status;
    HttpPostJsonWithStatus(ApiBaseUrl + "/market/candles", body, resp, status);
 }
@@ -637,7 +648,7 @@ void PostMarketSnapshot() {
       "\"m15\":{\"open\":%.2f,\"high\":%.2f,\"low\":%.2f,\"close\":%.2f,\"atr14\":%.4f},"
       "\"h1\":{\"open\":%.2f,\"high\":%.2f,\"low\":%.2f,\"close\":%.2f,\"atr14\":%.4f},"
       "\"h4\":{\"open\":%.2f,\"high\":%.2f,\"low\":%.2f,\"close\":%.2f,\"atr14\":%.4f}%s}",
-      Symbol_Override,
+      ApiSymbol(),
       mO, mH, mL, mC, atrM15[0],
       h1O, h1H, h1L, h1C, atrH1[0],
       h4O, h4H, h4L, h4C, atrH4[0],
@@ -1852,7 +1863,7 @@ void DoOpen(long id, string payload) {
    string legJson = StringFormat(
       "{\"mt5_ticket\":%I64d,\"snapshot\":{\"symbol\":\"%s\",\"side\":\"%s\","
       "\"volume\":%.2f,\"entry_price\":%.2f,\"sl\":%.2f,\"tp\":%.2f}}",
-      ticket, Symbol_Override, side, lotsTotal, entry, sl, tpFinal
+      ticket, ApiSymbol(), side, lotsTotal, entry, sl, tpFinal
    );
    string body = "{\"status\":\"executed\",\"legs\":[" + legJson + "]}";
    string resp; int status;
@@ -2822,6 +2833,9 @@ void DoClose(long id, string payload) {
 
 void DoCloseAll(long id, string payload) {
    string sym = JsonField(payload, "symbol");
+   // The AI names the plain API symbol; broker positions carry the broker
+   // name (e.g. "XAUUSD+"). Map one to the other or nothing would match.
+   if(sym == "" || sym == ApiSymbol()) sym = Symbol_Override;
    int closed = 0, failed = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--) {
       ulong t = PositionGetTicket(i);
@@ -2885,7 +2899,7 @@ string BuildOpenPayloadFromLastClosed(string lastClosedBody) {
    string sl = JsonField(sigBlock, "sl");
    string tps = JsonField(sigBlock, "tps");      // "[4710,4720,4735]"
    string sym = JsonField(sigBlock, "symbol");
-   if(sym == "") sym = Symbol_Override;
+   if(sym == "") sym = ApiSymbol();
    if(side == "" || sl == "" || tps == "") return "";
    // entry_low/high may be missing on legacy rows — fall back to the closed
    // position's recorded entry_price so REOPEN_LAST still has a zone.
@@ -3141,7 +3155,7 @@ void DoReopenLast(long id, string payload) {
    }
    string within = JsonField(payload, "within_hours");
    if(within == "") within = "24";
-   string url = ApiBaseUrl + "/positions/last_closed?symbol=" + Symbol_Override
+   string url = ApiBaseUrl + "/positions/last_closed?symbol=" + ApiSymbol()
               + "&within_hours=" + within;
    string body;
    if(!HttpGet(url, body) || body == "" || StringFind(body, "\"ticket\"") < 0) {
@@ -3195,7 +3209,7 @@ void DoReinforce(long id, string payload) {
    // before this REINFORCE message arrived): try /positions/last_closed.
    if(fakePayload == "") {
       string url = ApiBaseUrl + "/positions/last_closed?symbol="
-                 + Symbol_Override + "&within_hours=24";
+                 + ApiSymbol() + "&within_hours=24";
       string body;
       if(!HttpGet(url, body) || body == "" || StringFind(body, "\"ticket\"") < 0) {
          PostResult(id, "rejected", 0, "no_recent_close");
@@ -3378,7 +3392,7 @@ void ReconcileClosedPositions() {
       string rbody = StringFormat(
          "{\"mt5_ticket\":%I64d,\"symbol\":\"%s\",\"side\":\"%s\","
          "\"volume\":%.2f,\"entry_price\":%.2f",
-         (long)tk, Symbol_Override, side, vol, entry);
+         (long)tk, ApiSymbol(), side, vol, entry);
       if(slv > 0.0) rbody += StringFormat(",\"sl\":%.2f", slv);
       if(tpv > 0.0) rbody += StringFormat(",\"tp\":%.2f", tpv);
       rbody += "}";
@@ -4007,7 +4021,7 @@ void DoOpenInstant(long id, string payload) {
       "{\"mt5_ticket\":%I64d,\"snapshot\":{\"symbol\":\"%s\",\"side\":\"%s\","
       "\"volume\":%.2f,\"entry_price\":%.2f,\"sl\":%.2f,\"tp\":0.0,"
       "\"is_naked\":true}}",
-      ticket, Symbol_Override, side, lots, fillPrice, slPrice
+      ticket, ApiSymbol(), side, lots, fillPrice, slPrice
    );
    string body = "{\"status\":\"executed\",\"legs\":[" + legJson + "]}";
    string resp; int status;
@@ -4354,7 +4368,7 @@ void ManagePendingOrders() {
             "{\"mt5_ticket\":%I64d,\"snapshot\":{\"symbol\":\"%s\","
             "\"side\":\"%s\",\"volume\":%.2f,\"entry_price\":%.2f,"
             "\"sl\":%.2f,\"tp\":%.2f}}",
-            (long)p.order_ticket, Symbol_Override, sideStr, vol,
+            (long)p.order_ticket, ApiSymbol(), sideStr, vol,
             fillPrice, p.sl, tpFinal);
          string body = "{\"status\":\"executed\",\"legs\":[" + legJson + "]}";
          string resp; int httpStatus;
