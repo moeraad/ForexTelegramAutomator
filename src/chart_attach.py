@@ -212,6 +212,19 @@ def _why_not_awaiting(conn: sqlite3.Connection) -> str:
         return f"lookup failed: {e!r}"
 
 
+def _sl_note(pos: "NakedPosition | None") -> str:
+    """Tell the operator what stop the trade is left with when levels fail.
+
+    With the EA's InstantEmergencySlDollars < 0 (its default) the naked
+    trade has no SL at all, which the operator must hear about.
+    """
+    if pos is None:
+        return "The trade keeps whatever SL it opened with (none by default) — check it."
+    if not pos.emergency_sl:
+        return "The trade has NO SL — set one by hand."
+    return f"Emergency SL {pos.emergency_sl:g} stays in place."
+
+
 def _sqlite_ts(iso: str) -> str:
     """actions.created_at uses SQLite's CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS',
     UTC, no offset). Compare in that format so string ordering holds."""
@@ -492,7 +505,8 @@ def run(
         return _insert_alert(
             conn, msg_id,
             f"[chart] could not read the chart for the open {awaiting.side} "
-            f"({type(e).__name__}); emergency SL stays in place",
+            f"({type(e).__name__}). "
+            + _sl_note(naked_position_for(conn, awaiting.action_id)),
         )
 
     # The OPEN_INSTANT may still be on its way to the EA (same-message
@@ -548,7 +562,7 @@ def run(
         return _insert_alert(
             conn, msg_id,
             f"[chart] not attached: {reason}. Read: {_describe(reading)}. "
-            "Emergency SL stays in place.",
+            + _sl_note(pos),
         )
 
     from src.validators import AttachSignalAction

@@ -272,7 +272,30 @@ def test_run_rejected_reading_alerts_and_keeps_emergency_sl(conn):
     _run(conn, _ai(chart={**GOOD_SELL, "side": "BUY"}), awaiting, mid)
     assert _actions(conn, "ATTACH_SIGNAL") == []
     alert = json.loads(_actions(conn, "ALERT")[0]["payload_json"])
-    assert "not attached" in alert["text"] and "Emergency SL stays" in alert["text"]
+    assert "not attached" in alert["text"]
+    assert "Emergency SL 4862 stays in place" in alert["text"]
+
+
+def test_run_rejected_reading_warns_when_trade_has_no_sl(conn):
+    # EA default InstantEmergencySlDollars=-1 opens the trade with sl=0.
+    _market(conn)
+    mid = _message(conn)
+    aid = _open_instant(conn, mid)
+    _naked_position(conn, aid, sl=0.0)
+    awaiting = chart_attach.find_awaiting_trade(conn, symbol="XAUUSD", window_min=30)
+    _run(conn, _ai(chart={**GOOD_SELL, "side": "BUY"}), awaiting, mid)
+    alert = json.loads(_actions(conn, "ALERT")[0]["payload_json"])
+    assert "NO SL" in alert["text"]
+
+
+def test_run_attaches_when_trade_has_no_sl(conn):
+    _market(conn)
+    mid = _message(conn)
+    aid = _open_instant(conn, mid)
+    _naked_position(conn, aid, sl=0.0)
+    awaiting = chart_attach.find_awaiting_trade(conn, symbol="XAUUSD", window_min=30)
+    _run(conn, _ai(), awaiting, mid)
+    assert len(_actions(conn, "ATTACH_SIGNAL")) == 1
 
 
 def test_run_stops_when_open_instant_fails(conn):

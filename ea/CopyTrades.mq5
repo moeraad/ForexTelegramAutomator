@@ -194,13 +194,17 @@ input double InstantRiskPercent       = 1.0;
 input int    InstantTimeoutMinutes    = 5;
 input int    InstantTrailPoints       = 1000;
 input double InstantTpMultiplier      = 2.0;
-// Fixed emergency-SL distance in PRICE units (gold: 15 = $15 from the fill).
-// 0 = size it from InstantRiskPercent (with 0.01 lot per $100 and 1% that is
-// always $1 on gold, which a normal 3-minute move stops out before the chart
-// image arrives — the 2026-12-14 lost-attach case). When > 0 it overrides
-// InstantRiskPercent; the lot size is unchanged, so the loss on a hit is
-// distance × lots × $/point.
-input double InstantEmergencySlDollars = 0.0;
+// Emergency SL on an instant trade, in PRICE units (gold: 15 = $15 from the fill).
+//  -1 (default) = NO SL: the trade opens naked and gets its SL only from
+//      ATTACH_SIGNAL (the channel's follow-up text or chart image). Operator
+//      decision 2026-12-14: if no levels ever arrive (chart unreadable, app
+//      down) the position has no stop until you act.
+//   0 = size it from InstantRiskPercent (with 0.01 lot per $100 and 1% that
+//      is always $1 on gold, which a normal 3-minute move stops out before
+//      the chart image arrives — the 2026-12-14 lost-attach case).
+//  >0 = fixed distance; overrides InstantRiskPercent. The lot size is
+//      unchanged, so the loss on a hit is distance × lots × $/point.
+input double InstantEmergencySlDollars = -1.0;
 // OPEN_INSTANT sizes lots purely off the balance ratio (LotsFromBalance) with
 // no signal SL to risk-cap against, so an oversized naked order can be handed
 // straight to the broker and bounced with retcode 10019 (NO_MONEY) — the
@@ -3962,16 +3966,19 @@ void DoOpenInstant(long id, string payload) {
       return;
    }
    double riskPct = InstantRiskPercentLive();
-   double slDistance = InstantEmergencySlDollars > 0
-      ? InstantEmergencySlDollars
-      : EmergencySlDistance(lots, riskPct);
-   if(slDistance <= 0) {
-      PostResult(id, "failed", 0, "emergency_sl_calc_failed");
-      return;
+   double slPrice = 0.0;   // 0 = no SL on the broker side
+   if(InstantEmergencySlDollars >= 0) {
+      double slDistance = InstantEmergencySlDollars > 0
+         ? InstantEmergencySlDollars
+         : EmergencySlDistance(lots, riskPct);
+      if(slDistance <= 0) {
+         PostResult(id, "failed", 0, "emergency_sl_calc_failed");
+         return;
+      }
+      slPrice = isBuy ? price - slDistance : price + slDistance;
+      int digits = (int)SymbolInfoInteger(Symbol_Override, SYMBOL_DIGITS);
+      slPrice = NormalizeDouble(slPrice, digits);
    }
-   double slPrice = isBuy ? price - slDistance : price + slDistance;
-   int digits = (int)SymbolInfoInteger(Symbol_Override, SYMBOL_DIGITS);
-   slPrice = NormalizeDouble(slPrice, digits);
 
    bool ok = isBuy
       ? trade.Buy(lots, Symbol_Override, 0.0, slPrice, 0.0, "ct-instant")
@@ -4047,8 +4054,9 @@ void DoOpenInstant(long id, string payload) {
       }
    }
    Print("CT OPEN_INSTANT id=", id, " ticket=", ticket, " side=", side,
-         " lots=", lots, " entry=", fillPrice, " emergency_sl=", slPrice,
-         " (risk=", riskPct, "% balance)");
+         " lots=", lots, " entry=", fillPrice,
+         (slPrice > 0 ? " emergency_sl=" + DoubleToString(slPrice, 2)
+                      : " emergency_sl=NONE (InstantEmergencySlDollars<0)"));
    g_stats_executed++;
    g_last_action_status = "executed";
    g_last_action_at = TimeCurrent();
@@ -4196,7 +4204,13 @@ void ManageNakedPlans() {
          if(timeoutMin == 0 || age < timeoutSec) continue;
          // Timeout fired. Install fallback TP at tpMult ×
          // emergency-SL distance from entry; leave SL where it is.
-         double slDist = MathAbs(p.entry - p.emergencySl);
+         // No emergency SL (InstantEmergencySlDollars<0): measure the
+         // fallback TP off the risk-% distance instead of |entry − 0|.
+         double slDist = p.emergencySl > 0
+            ? MathAbs(p.entry - p.emergencySl)
+            : EmergencySlDistance(PositionGetDouble(POSITION_VOLUME),
+                                  InstantRiskPercentLive());
+         if(slDist <= 0) continue;
          double tpDist = slDist * tpMult;
          double newTp = p.isBuy ? p.entry + tpDist : p.entry - tpDist;
          newTp = NormalizeDouble(newTp, digits);
@@ -4237,7 +4251,8 @@ void ManageNakedPlans() {
       } else {
          double slCeil = ask + trailDist;
          if(slCeil - ask < minDist) slCeil = ask + minDist;
-         if(slCeil >= curSl - pointSize * 5.0) continue;
+         // curSl == 0 means no SL yet (naked, no emergency SL): set one.
+         if(curSl > 0 && slCeil >= curSl - pointSize * 5.0) continue;
          newSl = NormalizeDouble(slCeil, digits);
       }
       if(trade.PositionModify(p.ticket, newSl, curTp)) {
