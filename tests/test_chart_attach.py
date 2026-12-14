@@ -19,7 +19,7 @@ IMG = b"\xff\xd8fake-jpeg"
 USAGE = {"input_tokens": 1, "output_tokens": 1,
          "cache_read_tokens": 0, "cache_creation_tokens": 0}
 
-# A SELL opened at 4850 with an emergency SL at 4862 (distance 12).
+# A SELL opened at 4850 with an emergency SL at 4862.
 GOOD_SELL = {"readable": True, "side": "SELL", "entry_low": 4849,
              "entry_high": 4852, "sl": 4860, "tps": [4840, 4830],
              "note": "short position tool"}
@@ -97,8 +97,8 @@ def _actions(conn, action_type):
 # ---- check_reading -------------------------------------------------------
 
 def _check(reading_dict=GOOD_SELL, **kw):
-    args = dict(side="SELL", fill=4850.0, emergency_sl=4862.0,
-                quote=(4849.8, 4850.2), max_entry_gap=10.0, max_sl_risk_mult=1.5)
+    args = dict(side="SELL", fill=4850.0,
+                quote=(4849.8, 4850.2), max_entry_gap=10.0)
     args.update(kw)
     return chart_attach.check_reading(
         chart_attach.parse_reading(json.dumps(reading_dict)), **args,
@@ -148,16 +148,16 @@ def test_check_rejects_misread_entry_far_from_fill():
     assert not ok and "likely misread" in reason
 
 
-def test_check_rejects_sl_wider_than_risk_cap():
-    # Emergency distance 12, cap 1.5× = 18; chart SL 4875 is 25 away.
-    ok, reason = _check({**GOOD_SELL, "sl": 4875})
-    assert not ok and "emergency SL distance" in reason
+def test_check_accepts_sl_far_wider_than_emergency_sl():
+    # Operator decision: follow the chart's SL whatever it risks. The
+    # live case: emergency SL $1 from the fill, channel SL ~$10.
+    assert _check({**GOOD_SELL, "sl": 4875}) == (True, "")
 
 
 def test_check_buy_mirror():
     buy = {"readable": True, "side": "BUY", "entry_low": 4848,
            "entry_high": 4851, "sl": 4840, "tps": [4860, 4870]}
-    assert _check(buy, side="BUY", emergency_sl=4838.0) == (True, "")
+    assert _check(buy, side="BUY") == (True, "")
 
 
 def test_parse_reading_orders_zone_and_caps_tps():
@@ -243,6 +243,24 @@ def test_run_waits_for_position_then_attaches(conn):
     assert (p["side"], p["sl"], p["tps"], p["comment"]) == (
         "SELL", 4860, [4840, 4830], "from chart image")
     assert rows[0]["status"] == "sent"
+
+
+def test_run_attaches_live_case_wide_chart_sl(conn):
+    """2026-12-14 ch_hadi_vip: BUY opened ~3681 with a $1 emergency SL; the
+    chart's SL 3671.23 was rejected by the old risk cap. It must attach."""
+    _market(conn, bid=3681.0, ask=3681.3)
+    mid = _message(conn)
+    aid = _open_instant(conn, mid, side="BUY")
+    _naked_position(conn, aid, side="BUY", entry=3681.14, sl=3680.14)
+    chart = {"readable": True, "side": "BUY", "entry_low": 3680.69,
+             "entry_high": 3680.99, "sl": 3671.23, "tps": [3747.68]}
+    awaiting = chart_attach.find_awaiting_trade(conn, symbol="XAUUSD", window_min=30)
+    _run(conn, _ai(chart=chart), awaiting, mid)
+    rows = _actions(conn, "ATTACH_SIGNAL")
+    assert len(rows) == 1
+    p = json.loads(rows[0]["payload_json"])
+    assert (p["sl"], p["tps"]) == (3671.23, [3747.68])
+    assert _actions(conn, "ALERT") == []
 
 
 def test_run_rejected_reading_alerts_and_keeps_emergency_sl(conn):

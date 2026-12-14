@@ -16,13 +16,13 @@ that carried an image):
    exist (the OPEN_INSTANT may still be on its way to the EA), check the
    reading, then insert ATTACH_SIGNAL — or an ALERT explaining why not.
 
-Safety: a misread chart must never put the account at more risk than the
-emergency SL the operator already accepted. Every reading has to pass
-``check_reading``: same side as the open trade, sane geometry, SL on the
-protective side of the live price, entry zone near the actual fill, and an
-SL no wider than ``chart_attach_max_sl_risk_mult`` × the emergency SL
-distance. A rejected reading leaves the emergency SL and the EA's timeout
-fallback in place.
+The chart's SL and TPs are always used as read: there is deliberately NO
+risk check on how far the SL is from the fill (operator decision,
+2026-12-14 — the channel's levels are followed even when they risk more
+than the emergency SL). ``check_reading`` only guards against a MISREAD:
+same side as the open trade, sane geometry, SL on the protective side of
+the live price, and entry zone near the actual fill. A rejected reading
+leaves the emergency SL and the EA's timeout fallback in place.
 
 Everything here is wrapped: a failure can never break the text pipeline.
 """
@@ -47,7 +47,6 @@ _DEFAULTS = {
     "chart_attach_window_min": "30",
     "chart_attach_wait_sec": "90",
     "chart_attach_max_entry_gap": "10.0",
-    "chart_attach_max_sl_risk_mult": "1.5",
 }
 
 # Actions whose presence means the message itself already settled the
@@ -314,10 +313,8 @@ def check_reading(
     *,
     side: str,
     fill: float,
-    emergency_sl: float | None,
     quote: tuple[float, float] | None,
     max_entry_gap: float,
-    max_sl_risk_mult: float,
 ) -> tuple[bool, str]:
     """Return (ok, reason). ``reason`` explains a rejection to the operator."""
     if not reading.readable:
@@ -350,15 +347,6 @@ def check_reading(
         return False, (
             f"chart entry {lo}–{hi} is {gap:.2f} from the fill {fill} "
             f"(limit {max_entry_gap}) — likely misread"
-        )
-    if emergency_sl is None or emergency_sl <= 0:
-        return False, "no emergency SL recorded for the open trade"
-    emergency_dist = abs(fill - emergency_sl)
-    new_dist = abs(fill - reading.sl)
-    if emergency_dist > 0 and new_dist > emergency_dist * max_sl_risk_mult:
-        return False, (
-            f"chart SL {reading.sl} risks {new_dist:.2f}, more than "
-            f"{max_sl_risk_mult}× the emergency SL distance {emergency_dist:.2f}"
         )
     return True, ""
 
@@ -514,10 +502,8 @@ def run(
             "and the live price is stale; levels not attached",
         )
     ok, reason = check_reading(
-        reading, side=awaiting.side, fill=fill, emergency_sl=pos.emergency_sl,
-        quote=quote,
+        reading, side=awaiting.side, fill=fill, quote=quote,
         max_entry_gap=_float_setting(conn, "chart_attach_max_entry_gap"),
-        max_sl_risk_mult=_float_setting(conn, "chart_attach_max_sl_risk_mult"),
     )
     record = {
         "stage": "chart_attach_check", "msg_id": msg_id,

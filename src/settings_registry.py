@@ -194,13 +194,12 @@ SETTINGS: tuple[Setting, ...] = (
     #   chart_attach_max_entry_gap    max price distance between the chart's
     #                                 entry zone and the actual fill; larger
     #                                 means a misread, so the read is rejected.
-    #   chart_attach_max_sl_risk_mult the chart SL may be at most this × the
-    #                                 emergency SL distance from the fill.
+    # There is deliberately no risk cap: the chart's SL/TPs are always
+    # followed (operator decision, 2026-12-14).
     Setting("chart_attach_enabled", "bool", "destination", "1"),
     Setting("chart_attach_window_min", "int", "destination", "30"),
     Setting("chart_attach_wait_sec", "int", "destination", "90"),
     Setting("chart_attach_max_entry_gap", "float", "destination", "10.0"),
-    Setting("chart_attach_max_sl_risk_mult", "float", "destination", "1.5"),
     # Score-tied sizing — the evaluator writes a `sizing` block into every
     # evaluation. The EA reads `sizing.multiplier` and scales lots
     # accordingly when its `EnableScoreTiedSizing` input is on. This is the

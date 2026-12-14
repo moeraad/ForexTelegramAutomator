@@ -960,14 +960,6 @@ _TUNING_SECTIONS: list[tuple[str, list[_Field]]] = [
                    "filled at. Catches misread digits. Default 10.0."
                ),
                opts=(0.5, 100.0, 0.5)),
-        _Field("chart_attach_max_sl_risk_mult", "Max chart SL × emergency SL", "float",
-               tooltip=(
-                   "Reject the reading when the chart's SL is further "
-                   "from the fill than this many times the emergency "
-                   "SL distance, so a misread can't add much risk. "
-                   "Default 1.5."
-               ),
-               opts=(0.5, 5.0, 0.1)),
     ]),
     ("TRADING STYLE", [
         _Field("trading_style", "Default style", "choice",
