@@ -332,7 +332,7 @@ def match(
         if reason:
             log.info("trigger_match deferred to interpreter: %s", reason)
             return None
-        actions = _build_actions(hits, ctx, cache.symbol)
+        actions = _build_actions(hits, ctx, cache.symbol, text=text)
         if actions:
             log.info(
                 "trigger_match layer=det count=%d types=%s",
@@ -380,7 +380,7 @@ def match(
                 "interpreter: %s", score, reason,
             )
             return None
-        actions = _build_actions([rule], ctx, cache.symbol)
+        actions = _build_actions([rule], ctx, cache.symbol, text=text)
         if actions:
             log.info(
                 "trigger_match layer=embed score=%.3f type=%s",
@@ -871,10 +871,41 @@ def _precondition_ok(action_type: str, ctx: MatchContext) -> bool:
 # ---- Action construction ------------------------------------------------
 
 
+_PCT_RE = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*(?:%|٪|percent)", re.IGNORECASE)
+_FRACTION_WORDS: tuple[tuple[re.Pattern, float], ...] = (
+    (re.compile(r"\b(?:half|50/50)\b|نصف|النص\b|نص\s", re.IGNORECASE), 0.5),
+    (re.compile(r"\bquarter\b|ربع", re.IGNORECASE), 0.25),
+    (re.compile(r"\b(?:two|2)\s*thirds?\b|ثلثين|ثلثي", re.IGNORECASE), 2 / 3),
+    (re.compile(r"\bthird\b|ثلث", re.IGNORECASE), 1 / 3),
+)
+
+
+def partial_fraction_from_text(text: str) -> float | None:
+    """The close fraction a partial-close message names, or None.
+
+    "half lots close" → 0.5, "close 30%" → 0.3, "احجز ربع" → 0.25.
+    An explicit percentage wins over words. None when the message names
+    no amount (the caller keeps ClosePartialAction's default).
+    """
+    if not text:
+        return None
+    m = _PCT_RE.search(text)
+    if m:
+        pct = float(m.group(1))
+        if 0 < pct < 100:
+            return pct / 100.0
+    for pat, frac in _FRACTION_WORDS:
+        if pat.search(text):
+            return frac
+    return None
+
+
 def _build_actions(
     rules: list[TriggerRule],
     ctx: MatchContext,
     symbol: str,
+    *,
+    text: str = "",
 ) -> list[Action]:
     """Turn matched trigger rules into validators.Action instances the
     orchestrator's persistence loop already knows how to handle.
@@ -896,7 +927,7 @@ def _build_actions(
         # belt-and-braces in case a future code path bypasses that.
         if r.action_type in _REPLY_INTENT_TYPES:
             continue
-        action = _build_one(r, ctx, symbol)
+        action = _build_one(r, ctx, symbol, text=text)
         if action is not None:
             out.append(action)
     return out
@@ -906,6 +937,8 @@ def _build_one(
     rule: TriggerRule,
     ctx: MatchContext,
     symbol: str,
+    *,
+    text: str = "",
 ) -> Action | None:
     at = rule.action_type
     if at == "CLOSE_FULL":
@@ -913,7 +946,11 @@ def _build_one(
     if at == "MOVE_SL_BE":
         return MoveSlBeAction()
     if at == "CLOSE_PARTIAL":
-        return ClosePartialAction()  # default fraction=0.5
+        # The message says how much ("half lots close" → 0.5). Without
+        # this the validator's 25% default fired: 2026-12-14 "half lots
+        # close" closed 0.24 of 0.98.
+        frac = partial_fraction_from_text(text)
+        return ClosePartialAction(fraction=frac) if frac else ClosePartialAction()
     if at == "REOPEN_LAST":
         return ReopenLastAction()    # default within_hours=24
     if at == "TIGHTEN_SL":
@@ -1267,7 +1304,7 @@ def test_match(
         if not _needs_interpreter(
             text, list(best.values()), ctx, other_instruments,
         ):
-            actions = _build_actions(list(best.values()), ctx, symbol)
+            actions = _build_actions(list(best.values()), ctx, symbol, text=text)
     else:
         suppressed_by = _layer1_ignore_match(norm_msg, rules)
         if suppressed_by is None and layer2_diag:
@@ -1279,7 +1316,7 @@ def test_match(
                 and _precondition_ok(d.rule.action_type, ctx)
             ]
             if candidates and candidates[0].would_fire:
-                actions = _build_actions([candidates[0].rule], ctx, symbol)
+                actions = _build_actions([candidates[0].rule], ctx, symbol, text=text)
 
     return TestMatchResult(
         layer1=layer1_diag,
