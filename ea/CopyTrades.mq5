@@ -194,6 +194,13 @@ input double InstantRiskPercent       = 1.0;
 input int    InstantTimeoutMinutes    = 5;
 input int    InstantTrailPoints       = 1000;
 input double InstantTpMultiplier      = 2.0;
+// Fixed emergency-SL distance in PRICE units (gold: 15 = $15 from the fill).
+// 0 = size it from InstantRiskPercent (with 0.01 lot per $100 and 1% that is
+// always $1 on gold, which a normal 3-minute move stops out before the chart
+// image arrives — the 2026-12-14 lost-attach case). When > 0 it overrides
+// InstantRiskPercent; the lot size is unchanged, so the loss on a hit is
+// distance × lots × $/point.
+input double InstantEmergencySlDollars = 0.0;
 // OPEN_INSTANT sizes lots purely off the balance ratio (LotsFromBalance) with
 // no signal SL to risk-cap against, so an oversized naked order can be handed
 // straight to the broker and bounced with retcode 10019 (NO_MONEY) — the
@@ -3955,7 +3962,9 @@ void DoOpenInstant(long id, string payload) {
       return;
    }
    double riskPct = InstantRiskPercentLive();
-   double slDistance = EmergencySlDistance(lots, riskPct);
+   double slDistance = InstantEmergencySlDollars > 0
+      ? InstantEmergencySlDollars
+      : EmergencySlDistance(lots, riskPct);
    if(slDistance <= 0) {
       PostResult(id, "failed", 0, "emergency_sl_calc_failed");
       return;

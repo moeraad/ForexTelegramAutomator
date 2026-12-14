@@ -184,6 +184,34 @@ def find_awaiting_trade(
     return AwaitingTrade(action_id=row["id"], side=side, symbol=symbol.upper())
 
 
+def _why_not_awaiting(conn: sqlite3.Connection) -> str:
+    """Describe the latest OPEN_INSTANT, for the skip log line. Never raises."""
+    try:
+        row = conn.execute(
+            "SELECT id, status, created_at, ea_response FROM actions "
+            "WHERE action_type='OPEN_INSTANT' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return "no OPEN_INSTANT ever queued"
+        pos = conn.execute(
+            "SELECT status, COALESCE(is_naked,0) AS is_naked, close_reason "
+            "FROM positions WHERE action_id=? ORDER BY id DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        pos_txt = (
+            "no position" if pos is None else
+            f"position status={pos['status']} naked={pos['is_naked']} "
+            f"close_reason={pos['close_reason']}"
+        )
+        return (
+            f"latest OPEN_INSTANT id={row['id']} status={row['status']} "
+            f"created_at={row['created_at']}; {pos_txt}; "
+            f"ea_response={(row['ea_response'] or '')[:200]}"
+        )
+    except Exception as e:  # noqa: BLE001 — diagnostics only
+        return f"lookup failed: {e!r}"
+
+
 def _sqlite_ts(iso: str) -> str:
     """actions.created_at uses SQLite's CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS',
     UTC, no offset). Compare in that format so string ordering holds."""
@@ -397,6 +425,10 @@ def maybe_start(
             window_min=_float_setting(conn, "chart_attach_window_min"),
         )
         if awaiting is None:
+            log.info(
+                "chart_attach skip tg_msg_id=%s: no instant trade waiting for "
+                "levels (%s)", tg_message_id, _why_not_awaiting(conn),
+            )
             return False
         if msg_id is None:
             row = conn.execute(

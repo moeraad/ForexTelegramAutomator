@@ -442,3 +442,21 @@ def test_attach_notification_marks_chart_source():
         "sell now", 0,
     )
     assert "read from the chart image" in text and "SL:    4860" in text
+
+
+def test_skip_logs_why_when_instant_trade_already_closed(conn, tmp_path, caplog):
+    # Live case 2026-12-14: the emergency SL closed the SELL before the
+    # chart arrived; the skip used to be silent.
+    aid = _open_instant(conn, _message(conn, tg_id=1))
+    _naked_position(conn, aid)
+    conn.execute(
+        "UPDATE positions SET status='closed', close_reason='sl' WHERE action_id=?",
+        (aid,),
+    )
+    ai = _ai()
+    with caplog.at_level("INFO", logger="src.chart_attach"):
+        _process(conn, ai, tmp_path, 2, "")
+    ai._provider.interpret.assert_not_called()
+    msg = " ".join(r.getMessage() for r in caplog.records)
+    assert "chart_attach skip" in msg
+    assert "status=closed" in msg and "close_reason=sl" in msg
