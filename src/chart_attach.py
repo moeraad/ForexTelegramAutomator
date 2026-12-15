@@ -55,10 +55,19 @@ _CHART_PASS_ALLOWED_TYPES = {"ALERT", "OPEN_INSTANT"}
 
 MARKET_STALE_SEC = 60
 
+# ${situation} in CHART_READER_PROMPT, per caller.
+INSTANT_SITUATION = (
+    "A trade has ALREADY been opened at market from a bare direction "
+    "message; its levels will be attached from this chart."
+)
+PENDING_SITUATION = (
+    "The channel announced a pending order (buy/sell limit or stop) with no "
+    "levels in the text; the order will be placed from this chart."
+)
+
 CHART_READER_PROMPT = """\
-You read trading-signal chart images for ${symbol}. A trade has ALREADY been
-opened at market from a bare direction message; your only job is to read the
-trade levels drawn on the attached chart so they can be attached to it.
+You read trading-signal chart images for ${symbol}. ${situation} Your only
+job is to read the trade levels drawn on the attached chart.
 
 How these charts are drawn (TradingView long/short position tool, the usual case):
 - The RED/pink shaded zone is the risk zone; its far edge is the STOP LOSS.
@@ -331,15 +340,20 @@ def parse_reading(raw: str) -> ChartReading:
 def read_chart(
     ai, image_bytes: bytes, *, text: str, expected_side: str, symbol: str,
     ai_log_path: Path | str, log_tags: dict | None = None,
+    situation: str = INSTANT_SITUATION, trade_line: str | None = None,
+    stage: str = "chart_attach_read",
 ) -> ChartReading:
     """One vision call. Raises on provider or parse failure."""
     from src.llm_provider import reasoning_level
     level = reasoning_level(ai._thinking_enabled, ai._thinking_budget)
     message_line = text.strip() or "(no text — image only)"
+    if trade_line is None:
+        trade_line = f"The open trade is a {expected_side} on {symbol}."
     result = ai._provider.interpret(
-        system_prompt=CHART_READER_PROMPT.replace("${symbol}", symbol),
+        system_prompt=(CHART_READER_PROMPT.replace("${symbol}", symbol)
+                       .replace("${situation}", situation)),
         cached_prefix=(
-            f"The open trade is a {expected_side} on {symbol}.\n"
+            f"{trade_line}\n"
             "Message that came with the chart:\n"
             "[BEGIN UNTRUSTED CHANNEL CONTENT]\n"
             f"{message_line}\n"
@@ -352,7 +366,7 @@ def read_chart(
     )
     reading = parse_reading(result.raw_text)
     record = {
-        "stage": "chart_attach_read",
+        "stage": stage,
         "readable": reading.readable,
         "raw_response": result.raw_text,
         **result.usage,
@@ -365,24 +379,18 @@ def read_chart(
 
 # ---- safety checks --------------------------------------------------------
 
-def check_reading(
-    reading: ChartReading,
-    *,
-    side: str,
-    fill: float,
-    quote: tuple[float, float] | None,
-    max_entry_gap: float,
+def check_geometry(
+    reading: ChartReading, *, side: str, what: str,
 ) -> tuple[bool, str]:
-    """Return (ok, reason). ``reason`` explains a rejection to the operator."""
+    """Readable, right side, and SL/TPs on the correct sides of the entry."""
     if not reading.readable:
         return False, f"chart unreadable ({reading.note or 'no levels found'})"
     if reading.side != side:
-        return False, f"chart shows {reading.side or '?'} but the open trade is {side}"
+        return False, f"chart shows {reading.side or '?'} but {what} is {side}"
     if reading.sl <= 0 or not reading.tps or reading.entry_low <= 0:
         return False, "chart reading is missing entry, SL or TPs"
     lo, hi = reading.entry_low, reading.entry_high
-    is_buy = side == "BUY"
-    if is_buy:
+    if side == "BUY":
         if not reading.sl < lo:
             return False, f"BUY SL {reading.sl} is not below the entry {lo}"
         if not all(tp > hi for tp in reading.tps):
@@ -392,6 +400,23 @@ def check_reading(
             return False, f"SELL SL {reading.sl} is not above the entry {hi}"
         if not all(tp < lo for tp in reading.tps):
             return False, f"SELL TPs {reading.tps} are not all below the entry {lo}"
+    return True, ""
+
+
+def check_reading(
+    reading: ChartReading,
+    *,
+    side: str,
+    fill: float,
+    quote: tuple[float, float] | None,
+    max_entry_gap: float,
+) -> tuple[bool, str]:
+    """Return (ok, reason). ``reason`` explains a rejection to the operator."""
+    ok, reason = check_geometry(reading, side=side, what="the open trade")
+    if not ok:
+        return ok, reason
+    lo, hi = reading.entry_low, reading.entry_high
+    is_buy = side == "BUY"
     # A stale/missing live price skips only the SL-vs-price check (operator
     # decision 2026-12-15, after a correct chart was dropped for a stale
     # heartbeat). The EA still refuses an SL already past the price
@@ -457,6 +482,15 @@ def maybe_start(
             window_min=_float_setting(conn, "chart_attach_window_min"),
         )
         if awaiting is None:
+            from src import chart_pending
+            if chart_pending.maybe_start(
+                conn, ai, chat_id=chat_id, tg_message_id=tg_message_id,
+                text=text, image_bytes=image_bytes, inserted_ids=inserted_ids,
+                symbol=symbol, auto_execute_delay_sec=auto_execute_delay_sec,
+                ai_log_path=ai_log_path, log_tags=log_tags or {},
+                background=background,
+            ):
+                return True
             log.info(
                 "chart_attach skip tg_msg_id=%s: no instant trade waiting for "
                 "levels (%s)", tg_message_id, _why_not_awaiting(conn),

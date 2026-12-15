@@ -40,8 +40,14 @@ def render_action_notification(
     when = "now" if auto_execute_delay_sec <= 0 else f"in {auto_execute_delay_sec}s"
     reply = _reply_context_block(reply_parent_text)
     if action_type == "OPEN":
-        tps = " / ".join(str(t) for t in payload.get("tps", []))
+        tps = _attach_tps(payload, " / ", str)
         image_note = ""
+        if payload.get("comment") == "from chart image":
+            kind = "LIMIT order" if payload.get("pending") else "signal"
+            image_note = f"🖼 {kind} levels read from the chart image\n"
+            if payload.get("estimated_tps"):
+                image_note += "~ = TP estimated from the chart's price axis\n"
+            image_note += "\n"
         if payload.get("image_corrected"):
             reason = payload.get("image_fallback_reason", "")
             reason_snippet = (reason[:100] + "…") if len(reason) > 100 else reason
@@ -136,7 +142,7 @@ def _payload_summary(
         "BUY XAUUSD lots 0.61 signal-entry 4555-4553 actual 4554.20 sl ..."
     """
     if action_type == "OPEN":
-        tps = ",".join(str(t) for t in payload.get("tps", []))
+        tps = _attach_tps(payload, ",", str)
         actual_part = (
             f" actual {actual_entry:.2f}" if actual_entry is not None else ""
         )
@@ -149,6 +155,9 @@ def _payload_summary(
             f"signal-entry {payload.get('entry_low')}-{payload.get('entry_high')}"
             f"{actual_part} "
             f"sl {payload.get('sl')} tps [{tps}]"
+            + (" · LIMIT" if payload.get("pending") else "")
+            + (" · from the chart image"
+               if payload.get("comment") == "from chart image" else "")
         )
     if action_type == "OPEN_INSTANT":
         # "SELL XAUUSD lots 0.92 at 3703.37 · no SL yet (waiting for levels)"
