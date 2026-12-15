@@ -36,6 +36,7 @@ _GROUPS = [
     [   # Trading
         ("live",        FluentIcon.SPEED_HIGH,  "Live"),
         ("manual",      FluentIcon.SEND,        "Manual Trade"),
+        ("assistant",   FluentIcon.ROBOT,       "Assistant"),
         ("journal",     FluentIcon.HISTORY,     "Journal"),
         ("risk",        FluentIcon.CERTIFICATE, "Risk"),
     ],

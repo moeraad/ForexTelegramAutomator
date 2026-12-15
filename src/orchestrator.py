@@ -319,6 +319,15 @@ def process_message(
         reply_to_tg_message_id=reply_to_tg_message_id,
         image_bytes=image_bytes, has_image=has_image,
     )
+    if image_bytes is not None and not already_seen:
+        # Keep the chart for the trading agent ("read the last image").
+        from src import image_store
+        _row = conn.execute(
+            "SELECT id FROM messages WHERE chat_id=? AND tg_message_id=?",
+            (chat_id, tg_message_id),
+        ).fetchone()
+        if _row is not None:
+            image_store.save(conn, _row["id"], image_bytes)
     if image_bytes is not None and not (already_seen or is_backfill or halted):
         from src import chart_attach
         tags = {}

@@ -38,6 +38,7 @@ hiddenimports = [
     # that table — tests/gui/test_main_window_lazy_views.py checks it.
     "src.gui.views.live_view",
     "src.gui.views.manual_trade_view",
+    "src.gui.views.assistant_view",
     "src.gui.views.journal_view",
     "src.gui.views.pipeline_view",
     "src.gui.views.evaluation_view",

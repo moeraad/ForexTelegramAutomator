@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler, ContextTypes,
+    MessageHandler, filters,
 )
 from src import config
 from src.bot_keyboards import _kb_for_action, _kb_for_relaunch
@@ -26,7 +27,13 @@ def _owner_only(user_id: int) -> bool:
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not _owner_only(update.effective_user.id):
         return
-    await update.message.reply_text("CopyTrades bot ready.")
+    await update.message.reply_text(
+        "CopyTrades bot ready.\n\n"
+        "Send me a message (or a chart photo) to talk to the trading "
+        "assistant, e.g. \"read the last image and set a limit order\" or "
+        "\"move SL to breakeven\". It proposes; nothing is sent to MT5 "
+        "until you tap Confirm."
+    )
 
 
 async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -126,7 +133,9 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # crashing, and the `op` whitelist makes a malformed callback fail
     # cleanly instead of leaving the button stuck in a spinner.
     parts = q.data.split(":", 1)
-    if len(parts) != 2 or parts[0] not in ("cancel", "execute", "relexec", "relskip"):
+    if len(parts) != 2 or parts[0] not in (
+        "cancel", "execute", "relexec", "relskip", "agok", "agno",
+    ):
         log.warning("on_button: invalid callback_data=%r", q.data)
         await q.edit_message_text("Invalid callback.")
         return
@@ -138,6 +147,9 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("Invalid callback.")
         return
     conn = ctx.application.bot_data["conn"]
+    if op in ("agok", "agno"):
+        await _do_agent_button(conn, op, aid, q)
+        return
     if op == "cancel":
         await _do_cancel(conn, aid, lambda t: q.edit_message_text(t))
     elif op == "execute":
@@ -146,6 +158,104 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await _do_relaunch_execute(conn, aid, lambda t: q.edit_message_text(t))
     elif op == "relskip":
         await _do_relaunch_skip(conn, aid, lambda t: q.edit_message_text(t))
+
+
+# ---- trading assistant ------------------------------------------------------
+
+_AGENT_HISTORY_KEEP = 12  # messages (operator + assistant) kept per bot process
+_agent_ai_client = None
+
+
+def _agent_ai():
+    """AI client for the assistant, built on first use (keys from settings)."""
+    global _agent_ai_client
+    if _agent_ai_client is None:
+        from src.ai import AIClient
+        from src.llm_provider import default_interpreter_model
+        _agent_ai_client = AIClient(model=default_interpreter_model())
+    return _agent_ai_client
+
+
+def _agent_turn(text: str, image: bytes | None, history: list):
+    """One assistant turn on a worker thread, with its own DB connection."""
+    from src import trade_agent
+    conn = connect(config.DB_PATH)
+    try:
+        return trade_agent.handle(
+            conn, _agent_ai(), text, user_image=image, history=history,
+            source="telegram", ai_log_path=config.LOGS_DIR / "ai_calls.jsonl",
+        )
+    finally:
+        conn.close()
+
+
+def agent_card(reply) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Message text and Confirm/Cancel keyboard for an assistant reply."""
+    from src.trade_agent import PROPOSAL_TTL_SEC
+    body = reply.text or ""
+    if reply.proposal_id is None:
+        return body[:4000] or "(no answer)", None
+    body += (
+        ("\n\n" if body else "")
+        + f"Proposed (request #{reply.proposal_id}):\n{reply.summary}\n\n"
+        f"Nothing is sent until you tap Confirm (expires in "
+        f"{PROPOSAL_TTL_SEC // 60} min)."
+    )
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Confirm", callback_data=f"agok:{reply.proposal_id}"),
+        InlineKeyboardButton("❌ Cancel", callback_data=f"agno:{reply.proposal_id}"),
+    ]])
+    return body[:4000], kb
+
+
+async def on_agent_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Plain text or a photo from the owner goes to the trading assistant."""
+    if update.effective_user is None or not _owner_only(update.effective_user.id):
+        return
+    msg = update.message
+    if msg is None:
+        return
+    text = (msg.text or msg.caption or "").strip()
+    image = None
+    if msg.photo:
+        try:
+            f = await msg.photo[-1].get_file()
+            image = bytes(await f.download_as_bytearray())
+        except Exception as e:  # noqa: BLE001
+            log.warning("agent: photo download failed: %s", e)
+            await msg.reply_text("⚠️ Could not download that photo; please send it again.")
+            return
+    if not text and image is None:
+        return
+    try:
+        await ctx.bot.send_chat_action(chat_id=msg.chat_id, action="typing")
+    except Exception:  # noqa: BLE001 — cosmetic
+        pass
+    history = ctx.application.bot_data.setdefault("agent_history", [])
+    try:
+        reply = await asyncio.to_thread(_agent_turn, text, image, list(history))
+    except Exception as e:  # noqa: BLE001
+        log.exception("agent turn failed")
+        await msg.reply_text(f"⚠️ Assistant error: {type(e).__name__}: {e}"[:400])
+        return
+    history.extend([("operator", text or "(photo)"), ("assistant", reply.text)])
+    del history[:-_AGENT_HISTORY_KEEP]
+    body, kb = agent_card(reply)
+    await msg.reply_text(body, reply_markup=kb)
+
+
+async def _do_agent_button(conn, op: str, pid: int, q) -> None:
+    from src import trade_agent
+    if op == "agok":
+        # DB-only and fast: run on the loop so the shared connection is never
+        # used from two threads at once.
+        result = trade_agent.confirm(
+            conn, pid, ai_log_path=config.LOGS_DIR / "ai_calls.jsonl",
+        )
+    else:
+        result = trade_agent.cancel(conn, pid)
+    original = (q.message.text or "") if q.message is not None else ""
+    await q.edit_message_text((original + "\n\n" + result)[-4000:])
 
 
 async def _do_cancel(conn, aid, reply):
@@ -445,6 +555,11 @@ def main() -> None:
     app.add_handler(CommandHandler("positions", cmd_positions))
     app.add_handler(CommandHandler("closeall", cmd_closeall))
     app.add_handler(CallbackQueryHandler(on_button))
+    # Trading assistant: any plain text or photo the owner sends privately.
+    app.add_handler(MessageHandler(
+        filters.ChatType.PRIVATE & (filters.PHOTO | (filters.TEXT & ~filters.COMMAND)),
+        on_agent_message,
+    ))
     # bootstrap_retries=-1: retry the initial get_me() / getUpdates handshake
     # forever. Default is 0, so a single transient network blip at startup
     # (ISP flap, DNS hiccup, laptop just woke up) crashes the bot with

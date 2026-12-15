@@ -27,7 +27,7 @@ import importlib
 
 
 _VIEW_KEYS = (
-    "live", "manual", "journal", "pipeline", "evaluation", "cost", "risk",
+    "live", "manual", "assistant", "journal", "pipeline", "evaluation", "cost", "risk",
     "replay", "profile", "prompts", "config", "routes", "audit",
     "bindings", "suggestions", "settings",
 )
@@ -39,6 +39,7 @@ _VIEW_KEYS = (
 _VIEW_CLASSES: dict[str, tuple[str, str]] = {
     "live": ("src.gui.views.live_view", "LiveView"),
     "manual": ("src.gui.views.manual_trade_view", "ManualTradeView"),
+    "assistant": ("src.gui.views.assistant_view", "AssistantView"),
     "journal": ("src.gui.views.journal_view", "JournalView"),
     "pipeline": ("src.gui.views.pipeline_view", "PipelineView"),
     "evaluation": ("src.gui.views.evaluation_view", "EvaluationView"),

@@ -176,6 +176,24 @@ CREATE TABLE IF NOT EXISTS bot_outbox (
 CREATE INDEX IF NOT EXISTS idx_bot_outbox_undelivered
   ON bot_outbox(bot_id, created_at) WHERE delivered_at IS NULL;
 
+-- Trading agent (src/trade_agent.py): actions the operator asked for in the
+-- bot or the app's Assistant tab. Nothing reaches `actions` until the
+-- operator taps Confirm; a proposal expires after a short TTL.
+CREATE TABLE IF NOT EXISTS agent_proposals (
+  id            INTEGER PRIMARY KEY,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'proposed'
+                CHECK(status IN ('proposed','confirmed','cancelled','expired','refused')),
+  source        TEXT NOT NULL DEFAULT 'telegram',
+  request_text  TEXT,
+  actions_json  TEXT NOT NULL,
+  summary       TEXT NOT NULL,
+  position_ticket INTEGER,
+  result        TEXT,
+  action_ids    TEXT
+);
+
 INSERT OR IGNORE INTO settings(key, value) VALUES
   ('kill_switch', 'off'),
   ('auto_execute_delay_sec', '0'),

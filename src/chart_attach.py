@@ -65,10 +65,9 @@ PENDING_SITUATION = (
     "levels in the text; the order will be placed from this chart."
 )
 
-CHART_READER_PROMPT = """\
-You read trading-signal chart images for ${symbol}. ${situation} Your only
-job is to read the trade levels drawn on the attached chart.
-
+# How the channel draws its charts and which prices may be estimated.
+# Shared by the chart reader below and the trading agent.
+CHART_GUIDE = """\
 How these charts are drawn (TradingView long/short position tool, the usual case):
 - The RED/pink shaded zone is the risk zone; its far edge is the STOP LOSS.
 - The GREEN or PURPLE/lavender shaded zone is the profit zone; its far edge is
@@ -90,6 +89,13 @@ Rules:
   Cross-check against any coloured price badges near the line. Round to one
   decimal. Put every estimated value in "estimated_tps" as well as in "tps".
   Never estimate a TP that has its own printed price: use the printed one.
+"""
+
+CHART_READER_PROMPT = """\
+You read trading-signal chart images for ${symbol}. ${situation} Your only
+job is to read the trade levels drawn on the attached chart.
+
+""" + CHART_GUIDE + """\
 - side is BUY when the profit zone is above entry, SELL when it is below.
 - tps are ordered nearest-to-entry first, at most 3.
 - If the image is not a trade-setup chart, or the SL or every TP is
