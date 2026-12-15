@@ -267,3 +267,85 @@ def test_render_noop_response_skips_silently(conn):
     # ... or left undelivered. The current implementation leaves it
     # because _render returned None. Either is acceptable; we just
     # assert no DM went out.
+
+
+# ---- send-failure backoff (2026-12-15: ~25k "Chat not found" warnings/day) --
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _failing_tailer(conn, clock, err="Chat not found"):
+    send = AsyncMock(side_effect=RuntimeError(err))
+    t = OutboxTailer(bot_id="bot_x", conn=conn, owner_chat_id=9999,
+                     send_message_fn=send, clock=clock)
+    return t, send
+
+
+def _retry_at(tailer):
+    return min(at for _, at in tailer._row_backoff.values())
+
+
+def test_failed_row_backs_off_instead_of_retrying_every_second(conn):
+    for _ in range(3):
+        _insert_outbox(conn, bot_id="bot_x", event_type="alert",
+                       payload={"text": "hi"})
+    clock = _Clock()
+    tailer, send = _failing_tailer(conn, clock)
+    asyncio.run(tailer._tick())
+    assert send.await_count == 3
+    for _ in range(5):
+        asyncio.run(tailer._tick())       # inside the backoff: no sends
+    assert send.await_count == 3
+    clock.t += 2.0
+    asyncio.run(tailer._tick())
+    assert send.await_count == 6
+
+
+def test_backoff_doubles_and_caps(conn):
+    _insert_outbox(conn, bot_id="bot_x", event_type="alert", payload={"text": "hi"})
+    clock = _Clock()
+    tailer, send = _failing_tailer(conn, clock)
+    waits = []
+    for _ in range(12):
+        asyncio.run(tailer._tick())
+        waits.append(_retry_at(tailer) - clock.t)
+        clock.t = _retry_at(tailer)
+    assert waits[:4] == [2.0, 4.0, 8.0, 16.0]
+    assert max(waits) == 300.0
+
+
+def test_repeated_failure_logs_once_then_every_ten_minutes(conn, caplog):
+    _insert_outbox(conn, bot_id="bot_x", event_type="alert", payload={"text": "hi"})
+    clock = _Clock()
+    tailer, _ = _failing_tailer(conn, clock)
+    with caplog.at_level("WARNING", logger="bot_outbox_tailer"):
+        for _ in range(30):
+            asyncio.run(tailer._tick())
+            clock.t = _retry_at(tailer)
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    elapsed = clock.t - 1000.0
+    assert len(warnings) <= 2 + int(elapsed // 600)
+    assert "Chat not found" in warnings[0].getMessage()
+
+
+def test_recovers_and_delivers_after_failure(conn, caplog):
+    rid = _insert_outbox(conn, bot_id="bot_x", event_type="alert",
+                         payload={"text": "hi"})
+    clock = _Clock()
+    send = AsyncMock(side_effect=[RuntimeError("Chat not found"), None])
+    tailer = OutboxTailer(bot_id="bot_x", conn=conn, owner_chat_id=9999,
+                          send_message_fn=send, clock=clock)
+    asyncio.run(tailer._tick())
+    clock.t = _retry_at(tailer)
+    with caplog.at_level("INFO", logger="bot_outbox_tailer"):
+        asyncio.run(tailer._tick())
+    row = conn.execute("SELECT delivered_at FROM bot_outbox WHERE id=?", (rid,)).fetchone()
+    assert row["delivered_at"] is not None
+    assert tailer._fail_streak == 0 and not tailer._row_backoff
+    assert any("delivering again" in r.getMessage() for r in caplog.records)

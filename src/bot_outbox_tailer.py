@@ -35,10 +35,14 @@ import asyncio
 import json
 import logging
 import sqlite3
+import time
 from typing import Any, Awaitable, Callable
 
 
 log = logging.getLogger("bot_outbox_tailer")
+
+_MAX_BACKOFF_SEC = 300.0
+_STILL_FAILING_LOG_SEC = 600.0
 
 
 # send_message_fn signature: async (chat_id: int, text: str, *, reply_markup=None) -> None
@@ -131,6 +135,7 @@ class OutboxTailer:
         send_message_fn: SendMessageFn,
         poll_interval_sec: float = 1.0,
         batch_size: int = 20,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Tail bot_outbox across one OR many destination DBs.
 
@@ -156,6 +161,18 @@ class OutboxTailer:
         self._send = send_message_fn
         self._poll = poll_interval_sec
         self._batch = batch_size
+        # Send-failure backoff. A failure that repeats on every row ("Chat
+        # not found", bad token, Telegram down) used to retry and log once a
+        # second: ~25k warnings a day in system.log on 2026-12-14. Now each
+        # failed row waits (doubling up to _MAX_BACKOFF_SEC) before its next
+        # try, and the log gets only the first failure, a change of error,
+        # and a reminder every _STILL_FAILING_LOG_SEC. Rows stay undelivered,
+        # so nothing is lost; a row failing in one DB never holds up another.
+        self._clock = clock
+        self._fail_streak = 0                      # consecutive failed sends
+        self._row_backoff: dict[tuple[int, int], tuple[int, float]] = {}
+        self._last_err = ""
+        self._last_warn_at = 0.0
 
     @property
     def bot_id(self) -> str:
@@ -209,7 +226,8 @@ class OutboxTailer:
         # Poll each connected DB in turn. Each conn is independent; one
         # slow/locked DB shouldn't starve the others (the legacy single-DB
         # case is still a one-iteration loop).
-        for conn in self._conns:
+        now = self._clock()
+        for idx, conn in enumerate(self._conns):
             rows = conn.execute(
                 "SELECT id, event_type, event_payload, source_channel_id, "
                 "       route_id, action_id, created_at "
@@ -219,11 +237,22 @@ class OutboxTailer:
                 (self._bot_id, self._batch),
             ).fetchall()
             for row in rows:
-                await self._deliver_one(conn, row)
+                key = (idx, row["id"])
+                backoff = self._row_backoff.get(key)
+                if backoff is not None and now < backoff[1]:
+                    continue
+                ok = await self._deliver_one(conn, row)
+                if ok is False:
+                    streak = (backoff[0] if backoff else 0) + 1
+                    delay = min(self._poll * (2 ** streak), _MAX_BACKOFF_SEC)
+                    self._row_backoff[key] = (streak, self._clock() + delay)
+                else:
+                    self._row_backoff.pop(key, None)
 
     async def _deliver_one(
         self, conn: sqlite3.Connection, row: sqlite3.Row,
-    ) -> None:
+    ) -> bool | None:
+        """Send one row. False when the send failed (caller backs off)."""
         try:
             payload = json.loads(row["event_payload"]) if row["event_payload"] else {}
         except (TypeError, ValueError):
@@ -244,12 +273,17 @@ class OutboxTailer:
                 kwargs["reply_markup"] = reply_markup
             await self._send(self._owner_chat_id, text, **kwargs)
         except Exception as e:
-            log.warning(
-                "OutboxTailer: DM failed for row=%s bot=%s err=%s",
-                row["id"], self._bot_id, e,
+            self._on_send_failure(row["id"], e)
+            # Don't mark delivered — retried after the backoff.
+            return False
+
+        if self._fail_streak:
+            log.info(
+                "OutboxTailer: DMs delivering again bot=%s after %d failed "
+                "attempt(s)", self._bot_id, self._fail_streak,
             )
-            # Don't mark delivered — next tick retries.
-            return
+            self._fail_streak = 0
+            self._last_err = ""
 
         # Mark delivered IN THE SAME DB the row came from. Step 14: this
         # matters when a multi-dest tailer is serving N DBs — the row's
@@ -270,6 +304,25 @@ class OutboxTailer:
                 (row["action_id"],),
             )
         conn.commit()
+
+    def _on_send_failure(self, row_id: int, err: Exception) -> None:
+        now = self._clock()
+        self._fail_streak += 1
+        err_text = str(err)
+        if err_text != self._last_err:
+            log.warning(
+                "OutboxTailer: DM failed for row=%s bot=%s err=%s "
+                "(retrying with backoff, up to %ds apart)",
+                row_id, self._bot_id, err_text, int(_MAX_BACKOFF_SEC),
+            )
+            self._last_err = err_text
+            self._last_warn_at = now
+        elif now - self._last_warn_at >= _STILL_FAILING_LOG_SEC:
+            log.warning(
+                "OutboxTailer: DMs still failing bot=%s attempts=%d err=%s",
+                self._bot_id, self._fail_streak, err_text,
+            )
+            self._last_warn_at = now
 
     # ---- renderers -------------------------------------------------------
 

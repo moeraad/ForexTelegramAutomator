@@ -133,6 +133,45 @@ from src.api_helpers import (
 
 
 
+class QuietPollFilter(logging.Filter):
+    """Drop access-log lines for the once-a-second polls when they succeed.
+
+    The EA polls actions, open positions and settings every second and the
+    GUI hits /health: ~150k lines a day in nssm-api.out.log (19 MB on
+    2026-12-15). Every POST (claims, results, price heartbeats, position
+    updates) and every non-2xx reply is still logged, so a failure — or a
+    missing heartbeat — stays visible.
+    """
+
+    _NOISY_GET_PREFIXES = (
+        "/health",
+        "/actions?status=sent",
+        "/positions?status=open",
+        "/settings/",
+        "/market/candles",
+        "/market/price",
+    )
+    _EXPECTED_404_GETS = ("/actions/latest_open_evaluation",)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        # uvicorn.access args: (client_addr, method, full_path, http_version, status)
+        if not isinstance(args, tuple) or len(args) < 5:
+            return True
+        method, path, status = args[1], str(args[2]), args[4]
+        try:
+            status = int(status)
+        except (TypeError, ValueError):
+            return True
+        if method != "GET":
+            return True
+        if 200 <= status < 300 and path.startswith(self._NOISY_GET_PREFIXES):
+            return False
+        if status == 404 and path.startswith(self._EXPECTED_404_GETS):
+            return False
+        return True
+
+
 class ConnectionCloseMiddleware:
     """Put ``Connection: close`` on every HTTP reply.
 
@@ -1635,7 +1674,10 @@ def run() -> None:
     # hung up without saying so and MT5 reused the dead socket (still ~1
     # failure/second on 2026-12-14). ConnectionCloseMiddleware now sends
     # Connection: close on every reply, and the EA asks for it too.
-    uvicorn.run(app, host=host, port=port, timeout_keep_alive=0)
+    server_config = uvicorn.Config(app, host=host, port=port, timeout_keep_alive=0)
+    # uvicorn sets up its loggers inside Config(), so the filter goes on after.
+    logging.getLogger("uvicorn.access").addFilter(QuietPollFilter())
+    uvicorn.Server(server_config).run()
 
 
 if __name__ == "__main__":

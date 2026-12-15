@@ -334,6 +334,10 @@ class ServicesTab(QWidget):
                 RibbonAction("SHARE", "Export diag.",
                              "Bundle logs + sanitized DB for the active destination",
                              variant="primary", callback=self._on_export_diagnostics),
+                RibbonAction("BROOM", "Clear logs",
+                             "Delete every app log and start fresh "
+                             "(services restart; today's AI spend is kept)",
+                             variant="warning", callback=self._on_clear_logs),
             ]),
         ])
         layout.addWidget(ribbon)
@@ -515,6 +519,82 @@ class ServicesTab(QWidget):
                 "Some services could not be controlled:\n\n"
                 + "\n".join(failures),
             )
+        self._refresh_state_only()
+        QTimer.singleShot(1500, self._refresh_state_only)
+
+    def _on_clear_logs(self) -> None:
+        from PySide6.QtWidgets import QApplication, QCheckBox
+        from src import app_config
+        from src.gui.services import clear_logs as cl
+
+        cfg = app_config.load_app_config(app_config.config_path())
+        if cfg is None:
+            QMessageBox.warning(self, "Clear logs", "Config could not be loaded.")
+            return
+        dirs = cl.log_dirs_from_config(cfg, nssm_get=nssm_client.nssm_get)
+        if not dirs:
+            QMessageBox.information(self, "Clear logs", "No log folders found.")
+            return
+        services = [w._row.service_name for w in self._row_widgets
+                    if nssm_client.service_exists(w._row.service_name)]
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Clear logs")
+        box.setText("Delete every app log and start fresh?")
+        box.setInformativeText(
+            "Folders:\n  - " + "\n  - ".join(str(d) for d in dirs)
+            + "\n\nThe running services stop for a few seconds and start "
+            "again. The EA keeps managing open trades meanwhile, but new "
+            "channel messages wait until the services are back.\n\n"
+            "Today's AI-call lines are kept so the daily AI budget still "
+            "counts today's spend. The MT5 Experts log is not touched."
+        )
+        keep_copy = QCheckBox("Save a copy first (zip in log_archives)")
+        keep_copy.setChecked(True)
+        box.setCheckBox(keep_copy)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Yes).setText("Clear logs")
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = cl.clear_logs(
+                dirs, services,
+                archive_dir=cl.default_archive_dir() if keep_copy.isChecked() else None,
+                is_running=nssm_client.service_running,
+                stop=nssm_client.nssm_stop,
+                start=nssm_client.nssm_start,
+                sleep=lambda sec: (QApplication.processEvents(),
+                                   __import__("time").sleep(sec)),
+            )
+        except Exception as e:  # noqa: BLE001 - report, never crash the GUI
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Clear logs", f"Clearing failed: {e}")
+            self._refresh_state_only()
+            return
+        QApplication.restoreOverrideCursor()
+
+        lines = [f"Deleted {len(result.deleted)} file(s), emptied "
+                 f"{len(result.emptied)}."]
+        if result.archive is not None:
+            lines.append(f"Copy saved to {result.archive}")
+        if result.ai_lines_kept:
+            lines.append(f"Kept {result.ai_lines_kept} AI-call line(s) from today.")
+        if result.not_stopped:
+            lines.append("\nCould not stop (their logs may be kept):\n  "
+                         + "\n  ".join(result.not_stopped))
+        if result.skipped:
+            lines.append("\nStill in use, not cleared:\n  "
+                         + "\n  ".join(f"{p.name}: {why}" for p, why in result.skipped))
+        if result.not_restarted:
+            lines.append("\nDID NOT RESTART - start these from this tab:\n  "
+                         + "\n  ".join(result.not_restarted))
+        (QMessageBox.information if result.ok and not result.not_stopped
+         else QMessageBox.warning)(self, "Clear logs", "\n".join(lines))
         self._refresh_state_only()
         QTimer.singleShot(1500, self._refresh_state_only)
 
