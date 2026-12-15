@@ -234,6 +234,9 @@ datetime   g_last_action_at      = 0;
 ulong      g_last_price_heartbeat_ms = 0;  // PC-clock throttle for HeartbeatMarketPrice()
 datetime   g_last_snapshot       = 0;  // throttle for PostMarketSnapshot()
 datetime   g_last_evaluation_fetch = 0; // throttle for FetchLatestEvaluation()
+// HTTP status of the last HttpGet (0 = transport failure). Lets a caller
+// tell "the API answered 404" apart from "the API could not be reached".
+int        g_last_http_status  = 0;
 
 // ---- Cached signal-quality evaluation (read by BuildStats each tick) ----
 // Populated by FetchLatestEvaluation from GET /actions/latest_open_evaluation.
@@ -713,10 +716,19 @@ void FetchLatestEvaluation() {
    }
    g_last_evaluation_fetch = now;
 
-   string body;
-   if(!HttpGet(ApiBaseUrl + "/actions/latest_open_evaluation", body)) {
-      // Network/API down — leave cache as-is, age will keep ticking.
+   // Evaluator switched off in the app: nothing will ever be attached, so
+   // don't poll (that was a 404 every 5s in the Experts log).
+   if(!g_eval_setting_enabled) {
+      g_eval_available = false;
       return;
+   }
+
+   string body;
+   if(!HttpGet(ApiBaseUrl + "/actions/latest_open_evaluation", body, true)) {
+      // Network/API down — leave cache as-is, age will keep ticking.
+      // 404 = the latest OPEN has no evaluation: fall through and clear.
+      if(g_last_http_status != 404) return;
+      body = "";
    }
    if(StringFind(body, "\"evaluation\"") < 0) {
       // 404 / no evaluation yet. Clear the cache so the dashboard
@@ -1206,7 +1218,7 @@ string RequestHeaders() {
    return "Connection: close\r\n" + AuthHeader();
 }
 
-bool HttpGet(string url, string &outBody) {
+bool HttpGet(string url, string &outBody, bool quiet404 = false) {
    // Use the 7-arg WebRequest overload (method,url,headers,timeout,data,
    // result,result_headers) so AuthHeader() lands in the request-headers
    // slot. The previous 9-arg form put AuthHeader() in the COOKIE slot,
@@ -1214,6 +1226,7 @@ bool HttpGet(string url, string &outBody) {
    // endpoint that enforces auth would 401 every GET.
    char post[]; char result[]; string headers;
    int res = WebRequest("GET", url, RequestHeaders(), HttpGetTimeoutMs, post, result, headers);
+   g_last_http_status = (res == -1) ? 0 : res;
    if(res == -1) {
       Print("WebRequest GET error ", GetLastError(), " url=", url);
       return false;
@@ -1230,7 +1243,10 @@ bool HttpGet(string url, string &outBody) {
       // with zero-filled fields. Mirror HttpPostJsonWithStatus and
       // return false on any 4xx/5xx so callers can branch on transport
       // success vs server failure.
-      Print("HTTP ", res, " on ", url, " body=", outBody);
+      // quiet404: the caller treats 404 as a normal "nothing yet" answer
+      // (e.g. no AI evaluation for the latest OPEN), so don't log it.
+      if(!(quiet404 && res == 404))
+         Print("HTTP ", res, " on ", url, " body=", outBody);
       return false;
    }
    return true;
