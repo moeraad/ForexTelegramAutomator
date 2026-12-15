@@ -133,6 +133,39 @@ from src.api_helpers import (
 
 
 
+class ConnectionCloseMiddleware:
+    """Put ``Connection: close`` on every HTTP reply.
+
+    uvicorn runs with ``timeout_keep_alive=0`` (see ``main``), so it hangs
+    up after each reply — but without this header MT5's WebRequest doesn't
+    know that, reuses the dead socket for its next call and fails it
+    instantly with a bogus "HTTP 1003". The 2026-12-14 EA log had ~125k of
+    those (kill switch, action polls, claims, results, price heartbeats);
+    a missed price heartbeat is what left a correct chart unattached on
+    2026-12-15. Pure ASGI so it adds nothing per request beyond the header.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_close(message):
+            if message["type"] == "http.response.start":
+                headers = [
+                    (k, v) for k, v in message.get("headers", [])
+                    if k.lower() != b"connection"
+                ]
+                headers.append((b"connection", b"close"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_close)
+
+
 def build_app(
     conn: sqlite3.Connection,
     *,
@@ -1497,6 +1530,9 @@ def build_app(
             stale = True
         return {"symbol": sym, "timeframe": tf, "bars": bars, "at": at, "stale": stale}
 
+    # Outermost (added last), so every reply carries it — 401s from
+    # auth_gate included. See ConnectionCloseMiddleware.
+    app.add_middleware(ConnectionCloseMiddleware)
     return app
 
 
@@ -1595,8 +1631,10 @@ def run() -> None:
     # which uvicorn surfaces as
     #   "WinError 10054 — connection forcibly closed by remote host"
     # in nssm-api.err.log, and the EA logs the partial response as
-    # a bogus "HTTP 1003". Forcing Connection: close per request makes
-    # MT5's tear-down sequence the EXPECTED flow rather than a race.
+    # a bogus "HTTP 1003". keep-alive=0 alone was not enough: the server
+    # hung up without saying so and MT5 reused the dead socket (still ~1
+    # failure/second on 2026-12-14). ConnectionCloseMiddleware now sends
+    # Connection: close on every reply, and the EA asks for it too.
     uvicorn.run(app, host=host, port=port, timeout_keep_alive=0)
 
 

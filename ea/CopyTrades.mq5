@@ -231,7 +231,7 @@ long       g_last_action_id      = 0;
 string     g_last_action_type    = "";
 string     g_last_action_status  = "";
 datetime   g_last_action_at      = 0;
-datetime   g_last_price_heartbeat = 0;  // throttle for HeartbeatMarketPrice()
+ulong      g_last_price_heartbeat_ms = 0;  // PC-clock throttle for HeartbeatMarketPrice()
 datetime   g_last_snapshot       = 0;  // throttle for PostMarketSnapshot()
 datetime   g_last_evaluation_fetch = 0; // throttle for FetchLatestEvaluation()
 
@@ -444,8 +444,12 @@ void OnTimer() {
 // conservatively).
 void HeartbeatMarketPrice() {
    if(MarketPriceHeartbeatSec <= 0) return;
-   datetime now = TimeCurrent();
-   if(now - g_last_price_heartbeat < MarketPriceHeartbeatSec) return;
+   // PC clock, not TimeCurrent(): TimeCurrent only moves on a new tick,
+   // while the API judges staleness (60s) by wall time.
+   ulong nowMs = GetTickCount64();
+   if(g_last_price_heartbeat_ms != 0
+      && nowMs - g_last_price_heartbeat_ms < (ulong)MarketPriceHeartbeatSec * 1000)
+      return;
    double bid = SymbolInfoDouble(Symbol_Override, SYMBOL_BID);
    double ask = SymbolInfoDouble(Symbol_Override, SYMBOL_ASK);
    if(bid <= 0.0 || ask <= 0.0) return;  // symbol not ready
@@ -457,8 +461,11 @@ void HeartbeatMarketPrice() {
       ApiSymbol(), bid, ask, bal, eq
    );
    string resp; int status;
-   HttpPostJsonWithStatus(ApiBaseUrl + "/market/price", body, resp, status);
-   g_last_price_heartbeat = now;
+   // Stamp only on success: a failed post retries on the next timer pass
+   // instead of waiting another MarketPriceHeartbeatSec (two misses in a
+   // row used to push the quote past the API's 60s STALE line).
+   if(HttpPostJsonWithStatus(ApiBaseUrl + "/market/price", body, resp, status))
+      g_last_price_heartbeat_ms = nowMs;
 }
 
 // Map a timeframe enum to the string the GUI expects (M15/H1/H4).
@@ -1190,6 +1197,15 @@ string AuthHeader() {
       : "";
 }
 
+// Ask for a fresh connection per request. The API hangs up after every
+// reply (uvicorn keep-alive 0); when WebRequest reused that dead socket the
+// call failed instantly with a bogus "HTTP 1003" — ~1/second all day on
+// 2026-12-14, including claims, results and price heartbeats. The API now
+// also replies with Connection: close.
+string RequestHeaders() {
+   return "Connection: close\r\n" + AuthHeader();
+}
+
 bool HttpGet(string url, string &outBody) {
    // Use the 7-arg WebRequest overload (method,url,headers,timeout,data,
    // result,result_headers) so AuthHeader() lands in the request-headers
@@ -1197,7 +1213,7 @@ bool HttpGet(string url, string &outBody) {
    // which meant the Authorization header was never actually sent — any
    // endpoint that enforces auth would 401 every GET.
    char post[]; char result[]; string headers;
-   int res = WebRequest("GET", url, AuthHeader(), HttpGetTimeoutMs, post, result, headers);
+   int res = WebRequest("GET", url, RequestHeaders(), HttpGetTimeoutMs, post, result, headers);
    if(res == -1) {
       Print("WebRequest GET error ", GetLastError(), " url=", url);
       return false;
@@ -1227,7 +1243,7 @@ bool HttpPostJson(string url, string jsonBody, string &outBody) {
 
 bool HttpPostJsonWithStatus(string url, string jsonBody, string &outBody, int &outStatus) {
    char post[]; char result[];
-   string reqHeaders = "Content-Type: application/json; charset=utf-8\r\n" + AuthHeader();
+   string reqHeaders = "Content-Type: application/json; charset=utf-8\r\n" + RequestHeaders();
    string respHeaders;
    // Encode outgoing body as UTF-8 so any Arabic in alert text / payloads
    // round-trips correctly. Default StringToCharArray uses CP_ACP and
