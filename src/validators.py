@@ -236,6 +236,10 @@ class OpenInstantAction(BaseModel):
     symbol: str
     side: Literal["BUY", "SELL"]
     comment: str = ""
+    # Price distance of the SL the message names ("Sl 200pip" → 20.0 on
+    # gold). Filled by the orchestrator from the text, not by the AI. When
+    # set the EA uses it instead of InstantEmergencySlDollars.
+    sl_distance: float | None = Field(default=None, gt=0)
 
     @field_validator("symbol")
     @classmethod

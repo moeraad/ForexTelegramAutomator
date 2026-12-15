@@ -117,7 +117,7 @@ input double ChaseMinRewardRatio     = 0.5;   // require remaining/original >= t
 //
 // Disable to fall back to the original behaviour: 1-TP signals use the
 // broker-side SL+TP only, no staged management.
-input bool   ProgressiveLadderEnabled = true;
+input bool   ProgressiveLadderEnabled = false;  // default off (operator, 2026-12-15): 1-TP signals ride SL->TP
 input double ProgressiveLadderMinR    = 3.0;   // skip synthesis below this — geometry too tight
 // Staged-partial retry cap. CTrade.PositionClosePartial can return false
 // in pre-OrderSend validation (hedging-mode quirks, transient stops-level
@@ -3983,8 +3983,12 @@ void DoOpenInstant(long id, string payload) {
    }
    double riskPct = InstantRiskPercentLive();
    double slPrice = 0.0;   // 0 = no SL on the broker side
-   if(InstantEmergencySlDollars >= 0) {
-      double slDistance = InstantEmergencySlDollars > 0
+   // The channel's own SL ("Gold buy now / Sl 200pip" → 20.0), filled in
+   // by the app from the message text. Always wins over the EA default.
+   double msgSlDist = StringToDouble(JsonField(payload, "sl_distance"));
+   if(msgSlDist > 0 || InstantEmergencySlDollars >= 0) {
+      double slDistance = msgSlDist > 0 ? msgSlDist
+         : InstantEmergencySlDollars > 0
          ? InstantEmergencySlDollars
          : EmergencySlDistance(lots, riskPct);
       if(slDistance <= 0) {
@@ -4221,16 +4225,27 @@ void ManageNakedPlans() {
          // Timeout fired. Install fallback TP at tpMult ×
          // emergency-SL distance from entry; leave SL where it is.
          // No emergency SL (InstantEmergencySlDollars<0): measure the
-         // fallback TP off the risk-% distance instead of |entry − 0|.
+         // fallback TP off the trail distance (InstantTrailPoints). The
+         // risk-% distance used before is ~$1 on gold, so the fallback TP
+         // sat $2 from entry and closed the 2026-12-15 SELL at +$2 while
+         // the channel's TP was $74 away.
          double slDist = p.emergencySl > 0
             ? MathAbs(p.entry - p.emergencySl)
-            : EmergencySlDistance(PositionGetDouble(POSITION_VOLUME),
-                                  InstantRiskPercentLive());
+            : trailDist;
          if(slDist <= 0) continue;
          double tpDist = slDist * tpMult;
          double newTp = p.isBuy ? p.entry + tpDist : p.entry - tpDist;
          newTp = NormalizeDouble(newTp, digits);
          double curSl = PositionGetDouble(POSITION_SL);
+         // Price already past the fallback TP (or inside the broker's stop
+         // distance): a TP there is refused with 10016, and the EA used to
+         // retry it every timer pass (~850 times for one ticket on
+         // 2026-12-14). Keep the current TP and just start trailing.
+         double bidF = SymbolInfoDouble(Symbol_Override, SYMBOL_BID);
+         double askF = SymbolInfoDouble(Symbol_Override, SYMBOL_ASK);
+         bool tpInvalid = p.isBuy ? (newTp <= bidF + minDist)
+                                  : (newTp >= askF - minDist);
+         if(tpInvalid) newTp = PositionGetDouble(POSITION_TP);
          if(trade.PositionModify(p.ticket, curSl, newTp)) {
             p.fallbackArmed = true;
             g_naked[i] = p;
@@ -4248,6 +4263,15 @@ void ManageNakedPlans() {
          } else {
             Print("CT naked timeout fallback FAILED ticket=", p.ticket,
                   " retcode=", trade.ResultRetcode());
+            // Invalid stops/prices won't fix themselves on the next pass:
+            // arm anyway so the trail takes over instead of retrying forever.
+            uint rc = trade.ResultRetcode();
+            if(rc == TRADE_RETCODE_INVALID_STOPS || rc == TRADE_RETCODE_INVALID_PRICE
+               || rc == TRADE_RETCODE_NO_CHANGES) {
+               p.fallbackArmed = true;
+               g_naked[i] = p;
+               PersistNaked(p);
+            }
          }
          continue;
       }

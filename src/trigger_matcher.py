@@ -213,6 +213,9 @@ class MatchContext:
     open_position_side: str | None  # "BUY" / "SELL" / None
     has_closed_within_24h: bool
     has_pending_open: bool
+    # Partial closes already taken on the open position. A repeated
+    # "set bearkeven half lots close" status line must not halve it again.
+    partials_taken: int = 0
 
 
 @dataclass
@@ -482,13 +485,15 @@ def build_context(conn: sqlite3.Connection) -> MatchContext:
     indexed queries; no rendered text.
     """
     open_row = conn.execute(
-        "SELECT json_extract(payload_json,'$.side') AS side "
+        "SELECT json_extract(payload_json,'$.side') AS side, "
+        "       COALESCE(p.partial_close_count, 0) AS partials "
         "FROM positions p "
         "JOIN actions a ON a.id = p.action_id "
         "WHERE p.status='open' LIMIT 1"
     ).fetchone()
     has_open = open_row is not None
     open_side = open_row["side"] if has_open and "side" in open_row.keys() else None
+    partials = int(open_row["partials"] or 0) if has_open else 0
 
     closed_row = conn.execute(
         "SELECT 1 FROM positions "
@@ -508,6 +513,7 @@ def build_context(conn: sqlite3.Connection) -> MatchContext:
         open_position_side=open_side,
         has_closed_within_24h=has_closed,
         has_pending_open=has_pending,
+        partials_taken=partials,
     )
 
 
@@ -543,6 +549,16 @@ def _layer1_deterministic(
         if rule.norm_context_tokens and not all(
             tok in norm_msg for tok in rule.norm_context_tokens
         ):
+            continue
+        if (rule.action_type == "CLOSE_PARTIAL" and ctx.partials_taken >= 1
+                and not _SECOND_PART_RE.search(norm_msg)):
+            # Same idempotency rule the interpreter prompt applies: a
+            # repeat of the partial-close line is a status reminder, not a
+            # new instruction, unless it says second/remaining half.
+            log.info(
+                "trigger_match skip (already partial-closed) type=CLOSE_PARTIAL "
+                "phrase=%r partials_taken=%d", rule.phrase, ctx.partials_taken,
+            )
             continue
         if not _precondition_ok(rule.action_type, ctx):
             # Bumped from DEBUG to INFO: when an operator's CLOSE_FULL
@@ -871,9 +887,13 @@ def _precondition_ok(action_type: str, ctx: MatchContext) -> bool:
 # ---- Action construction ------------------------------------------------
 
 
+_SECOND_PART_RE = re.compile(
+    r"\b(second|remaining|rest of)\b|<n>nd\b|النصف الثاني|الباقي|باقي",
+    re.IGNORECASE,
+)
 _PCT_RE = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*(?:%|٪|percent)", re.IGNORECASE)
 _FRACTION_WORDS: tuple[tuple[re.Pattern, float], ...] = (
-    (re.compile(r"\b(?:half|50/50)\b|نصف|النص\b|نص\s", re.IGNORECASE), 0.5),
+    (re.compile(r"\b(?:half|holf|hlaf|haf|50/50)\b|نصف|النص\b|نص\s", re.IGNORECASE), 0.5),
     (re.compile(r"\bquarter\b|ربع", re.IGNORECASE), 0.25),
     (re.compile(r"\b(?:two|2)\s*thirds?\b|ثلثين|ثلثي", re.IGNORECASE), 2 / 3),
     (re.compile(r"\bthird\b|ثلث", re.IGNORECASE), 1 / 3),

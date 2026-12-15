@@ -914,6 +914,7 @@ def _process_message_core(
     # Applied AFTER the AI call so the operator can still see what the
     # AI proposed (via raw_response logging) even when the rule rejects.
     ai_actions = _apply_route_rules(list(result.response.actions))
+    ai_actions = _with_instant_sl_from_text(ai_actions, text)
     inserted = _persist_actions(
         conn, msg_id, ai_actions, ai_log_path,
         auto_execute_delay_sec, is_backfill=is_backfill,
@@ -930,6 +931,38 @@ def _process_message_core(
                for a in result.response.actions):
             signal_memory.clear_on_open(conn, chat_id)
     return inserted
+
+
+# "Sl 200pip" / "SL: 150 pips" on a bare "buy/sell now" message. The
+# channel counts gold pips as $0.10 ("70pip loss" on a $7 move).
+_INSTANT_SL_PIPS_RE = _re.compile(r"\bsl\s*[:\-]?\s*(\d{1,4})\s*pips?\b", _re.IGNORECASE)
+_GOLD_DOLLARS_PER_PIP = 0.1
+
+
+def instant_sl_distance_from_text(text: str) -> float | None:
+    """SL distance in price units a bare directional message names, or None."""
+    m = _INSTANT_SL_PIPS_RE.search(text or "")
+    if not m:
+        return None
+    pips = int(m.group(1))
+    return round(pips * _GOLD_DOLLARS_PER_PIP, 2) if pips > 0 else None
+
+
+def _with_instant_sl_from_text(actions: list, text: str) -> list:
+    """Give OPEN_INSTANT the SL the message states in pips.
+
+    Without this "Gold buy now / Sl 200pip" opened with no SL (the EA's
+    default), dropping the channel's stop.
+    """
+    dist = instant_sl_distance_from_text(text)
+    if dist is None:
+        return actions
+    out = []
+    for a in actions:
+        if isinstance(a, OpenInstantAction) and a.sl_distance is None:
+            a = a.model_copy(update={"sl_distance": dist})
+        out.append(a)
+    return out
 
 
 def _persist_actions(
