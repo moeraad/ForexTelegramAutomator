@@ -102,6 +102,7 @@ def _payload_summary(
     action_type: str, payload: dict, *,
     actual_entry: float | None = None,
     actual_volume: float | None = None,
+    actual_sl: float | None = None,
 ) -> str:
     """One-line summary of an action's payload for terminal notifications.
 
@@ -132,6 +133,34 @@ def _payload_summary(
             f"{actual_part} "
             f"sl {payload.get('sl')} tps [{tps}]"
         )
+    if action_type == "OPEN_INSTANT":
+        # "SELL XAUUSD lots 0.92 at 3703.37 · no SL yet (waiting for levels)"
+        parts = [f"{payload.get('side','?')} {payload.get('symbol','XAUUSD')}"]
+        if actual_volume is not None:
+            parts.append(f"lots {actual_volume:.2f}")
+        if actual_entry is not None:
+            parts.append(f"at {actual_entry:.2f}")
+        head = " ".join(parts)
+        if actual_sl:
+            stop = f"emergency SL {actual_sl:.2f}"
+        elif actual_entry is not None:
+            stop = "no SL yet"
+        else:
+            stop = ""
+        if stop:
+            head += f" · {stop} (waiting for the signal's levels)"
+        return head
+    if action_type == "ATTACH_SIGNAL":
+        # "SELL SL 3720.27 · TP 3629.57 · from the chart image"
+        tps = " / ".join(f"{t:g}" for t in payload.get("tps", []) or [])
+        sl = payload.get("sl")
+        out = f"{payload.get('side','?')} SL {sl:g}" if isinstance(sl, (int, float)) \
+            else f"{payload.get('side','?')} SL {sl}"
+        if tps:
+            out += f" · TP {tps}"
+        if payload.get("comment") == "from chart image":
+            out += " · from the chart image"
+        return out
     if action_type == "MOVE_SL":
         return f"price={payload.get('price')}"
     if action_type == "CLOSE_PARTIAL":
@@ -163,6 +192,7 @@ def render_action_terminal(
     *,
     actual_entry: float | None = None,
     actual_volume: float | None = None,
+    actual_sl: float | None = None,
     source_channel_name: str = "",
     reply_parent_text: str | None = None,
 ) -> str:
@@ -188,6 +218,7 @@ def render_action_terminal(
         action_type, payload,
         actual_entry=actual_entry,
         actual_volume=actual_volume,
+        actual_sl=actual_sl,
     )
     head = f"{render_manual_prefix(payload)}{glyph} #{action_id} {action_type} {status}"
     if source_channel_name:

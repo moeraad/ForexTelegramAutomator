@@ -377,9 +377,11 @@ class OutboxTailer:
             return None  # treat as "nothing to send" — caller will not deliver
         actual_entry: float | None = None
         actual_volume: float | None = None
-        if action_row["action_type"] == "OPEN" and action_row["status"] == "executed":
+        actual_sl: float | None = None
+        if (action_row["action_type"] in ("OPEN", "OPEN_INSTANT")
+                and action_row["status"] == "executed"):
             pos = conn.execute(
-                "SELECT entry_price, "
+                "SELECT entry_price, sl, "
                 "       COALESCE(original_volume, volume) AS vol "
                 "FROM positions WHERE action_id = ? "
                 "ORDER BY id DESC LIMIT 1",
@@ -390,6 +392,8 @@ class OutboxTailer:
                     actual_entry = float(pos["entry_price"])
                 if pos["vol"] is not None:
                     actual_volume = float(pos["vol"])
+                if pos["sl"] is not None:
+                    actual_sl = float(pos["sl"])
         # Step 12 (aggregate routing): annotate which channel triggered
         # this action. Only labels when the source_channel_id resolves
         # to a name in config — single-channel destinations get the
@@ -406,6 +410,7 @@ class OutboxTailer:
             action_payload, action_row["ea_response"] or "",
             actual_entry=actual_entry,
             actual_volume=actual_volume,
+            actual_sl=actual_sl,
             source_channel_name=source_channel_name,
             reply_parent_text=reply_parent_text,
         )

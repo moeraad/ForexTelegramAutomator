@@ -137,9 +137,11 @@ async def notification_dispatcher(app: Application):
                 # size on the OPEN notification.
                 actual_entry: float | None = None
                 actual_volume: float | None = None
-                if r["action_type"] == "OPEN" and r["status"] == "executed":
+                actual_sl: float | None = None
+                if (r["action_type"] in ("OPEN", "OPEN_INSTANT")
+                        and r["status"] == "executed"):
                     pos_row = conn.execute(
-                        "SELECT entry_price, "
+                        "SELECT entry_price, sl, "
                         "       COALESCE(original_volume, volume) AS vol "
                         "FROM positions "
                         "WHERE action_id = ? "
@@ -151,6 +153,8 @@ async def notification_dispatcher(app: Application):
                             actual_entry = float(pos_row["entry_price"])
                         if pos_row["vol"] is not None:
                             actual_volume = float(pos_row["vol"])
+                        if pos_row["sl"] is not None:
+                            actual_sl = float(pos_row["sl"])
                 # Pull the reply parent's text when the source message
                 # was a Telegram reply, so the DM echoes the antecedent
                 # the AI used to interpret pronouns.
@@ -163,6 +167,7 @@ async def notification_dispatcher(app: Application):
                     payload, r["ea_response"] or "",
                     actual_entry=actual_entry,
                     actual_volume=actual_volume,
+                    actual_sl=actual_sl,
                     reply_parent_text=reply_parent_text,
                 )
                 await app.bot.send_message(
