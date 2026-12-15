@@ -305,3 +305,53 @@ def test_bot_card_has_confirm_and_cancel():
     datas = [b.callback_data for b in kb.inline_keyboard[0]]
     assert datas == ["agok:9", "agno:9"]
     assert agent_card(trade_agent.AgentReply(text="just an answer"))[1] is None
+
+
+def test_new_proposal_replaces_older_live_card(conn):
+    _market(conn)
+    first = _propose(conn, [LIMIT])
+    second = _propose(conn, [{**LIMIT, "entry_low": 3704.0, "entry_high": 3704.0}])
+    assert "replaced by request" in trade_agent.confirm(conn, first)
+    assert _rows(conn) == []
+    assert trade_agent.confirm(conn, second).startswith("✅")
+    assert len(_rows(conn, "OPEN")) == 1
+
+
+def test_bot_merges_comment_and_forwarded_photo_into_one_turn(monkeypatch):
+    """Telegram sends "forward with comment" as two messages a moment apart."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src import bot
+
+    turns = []
+
+    def fake_turn(text, image, history):
+        turns.append((text, image))
+        return trade_agent.AgentReply(text="ok")
+
+    monkeypatch.setattr(bot, "_agent_turn", fake_turn)
+    monkeypatch.setattr(bot, "_owner_only", lambda uid: True)
+    monkeypatch.setattr(bot, "AGENT_MERGE_SEC", 0.05)
+
+    class _File:
+        async def download_as_bytearray(self):
+            return bytearray(b"CHART")
+
+    def _update(text=None, caption=None, photo=False):
+        m = SimpleNamespace(
+            text=text, caption=caption, chat_id=1, reply_text=AsyncMock(),
+            photo=[SimpleNamespace(get_file=AsyncMock(return_value=_File()))] if photo else [],
+        )
+        return SimpleNamespace(effective_user=SimpleNamespace(id=1), message=m)
+
+    ctx = SimpleNamespace(application=SimpleNamespace(bot_data={}),
+                          bot=SimpleNamespace(send_chat_action=AsyncMock()))
+
+    async def scenario():
+        await bot.on_agent_message(_update(text="launch this trade"), ctx)
+        await bot.on_agent_message(_update(caption="Gold sell limit", photo=True), ctx)
+        await asyncio.sleep(0.3)
+
+    asyncio.run(scenario())
+    assert turns == [("launch this trade\nGold sell limit", b"CHART")]

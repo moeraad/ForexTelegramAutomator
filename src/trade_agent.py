@@ -401,7 +401,16 @@ def create_proposal(
          source, (request_text or "")[:500],
          json.dumps([a.to_json() for a in actions]), summary, ticket),
     )
-    return int(cur.lastrowid), summary
+    pid = int(cur.lastrowid)
+    # Only the newest card can be confirmed: two live cards for one request
+    # (e.g. a comment and a forwarded chart answered separately) must never
+    # both reach MT5.
+    conn.execute(
+        "UPDATE agent_proposals SET status='cancelled', result=? "
+        "WHERE status='proposed' AND id<>?",
+        (f"replaced by request #{pid}", pid),
+    )
+    return pid, summary
 
 
 def _finish(conn, pid: int, status: str, result: str, ids: list[int] | None = None):
@@ -495,6 +504,9 @@ def confirm(
     if row is None:
         return "That request was not found."
     if row["status"] != "proposed":
+        why = row["result"] or ""
+        if why.startswith("replaced by"):
+            return f"Not sent: this request was {why}."
         return f"That request is already {row['status']}."
     if now >= datetime.fromisoformat(row["expires_at"]):
         _finish(conn, pid, "expired", "expired before confirm")

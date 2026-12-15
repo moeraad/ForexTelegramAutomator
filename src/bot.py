@@ -163,6 +163,10 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---- trading assistant ------------------------------------------------------
 
 _AGENT_HISTORY_KEEP = 12  # messages (operator + assistant) kept per bot process
+# Telegram delivers "forward with a comment" (and an album) as separate
+# messages a moment apart. Wait this long after the last one and answer
+# them as ONE request, so a comment + forwarded chart is one proposal.
+AGENT_MERGE_SEC = 2.5
 _agent_ai_client = None
 
 
@@ -227,6 +231,33 @@ async def on_agent_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             return
     if not text and image is None:
         return
+    bd = ctx.application.bot_data
+    buf = bd.setdefault("agent_buffer", {"texts": [], "image": None, "task": None})
+    if text:
+        buf["texts"].append(text)
+    if image is not None:
+        buf["image"] = image
+    buf["msg"] = msg
+    if buf["task"] is not None and not buf["task"].done():
+        buf["task"].cancel()
+    buf["task"] = asyncio.create_task(_agent_flush_later(ctx, AGENT_MERGE_SEC))
+
+
+async def _agent_flush_later(ctx, delay: float) -> None:
+    try:
+        await asyncio.sleep(delay)
+    except asyncio.CancelledError:
+        return  # a newer message arrived; that one flushes the buffer
+    bd = ctx.application.bot_data
+    buf = bd.get("agent_buffer") or {}
+    texts, image, msg = list(buf.get("texts") or []), buf.get("image"), buf.get("msg")
+    bd["agent_buffer"] = {"texts": [], "image": None, "task": None}
+    if msg is None:
+        return
+    await _agent_answer(ctx, msg, "\n".join(texts), image)
+
+
+async def _agent_answer(ctx, msg, text: str, image: bytes | None) -> None:
     try:
         await ctx.bot.send_chat_action(chat_id=msg.chat_id, action="typing")
     except Exception:  # noqa: BLE001 — cosmetic
