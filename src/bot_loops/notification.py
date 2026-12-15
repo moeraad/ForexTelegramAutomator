@@ -210,7 +210,8 @@ async def position_close_notifier(app: Application):
             )
             rows = conn.execute(
                 "SELECT id, mt5_ticket, side, symbol, volume, original_volume, "
-                "       entry_price, sl, tp, closed_at, close_reason "
+                "       entry_price, sl, tp, closed_at, close_reason, "
+                "       exit_price, realized_pnl "
                 "FROM positions WHERE status='closed' "
                 "  AND closed_at IS NOT NULL AND id > ? "
                 "ORDER BY id ASC LIMIT 20",
@@ -222,6 +223,7 @@ async def position_close_notifier(app: Application):
                     volume=r["volume"], original_volume=r["original_volume"],
                     entry=r["entry_price"], sl=r["sl"], tp=r["tp"],
                     closed_at=r["closed_at"], reason=r["close_reason"] or "",
+                    exit_price=r["exit_price"], realized_pnl=r["realized_pnl"],
                 )
                 await app.bot.send_message(
                     chat_id=config.TG_BOT_OWNER_USER_ID,

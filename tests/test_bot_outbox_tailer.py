@@ -349,3 +349,33 @@ def test_recovers_and_delivers_after_failure(conn, caplog):
     assert row["delivered_at"] is not None
     assert tailer._fail_streak == 0 and not tailer._row_backoff
     assert any("delivering again" in r.getMessage() for r in caplog.records)
+
+
+def test_noop_row_is_marked_done_and_not_rechecked(conn, caplog):
+    """A silent noop row used to stay undelivered and log 'unknown
+    event_type' every second (5.6k lines on 2026-12-15)."""
+    aid = _insert_action(conn, action_type="REINFORCE", status="executed",
+                         payload={"side": "BUY"}, ea_response="noop_reinforce_disabled")
+    rid = _insert_outbox(conn, bot_id="bot_x", event_type="action_terminal",
+                         action_id=aid)
+    tailer, send = _make_tailer(conn)
+    with caplog.at_level("WARNING", logger="bot_outbox_tailer"):
+        for _ in range(3):
+            asyncio.run(tailer._tick())
+    assert send.await_count == 0
+    row = conn.execute("SELECT delivered_at FROM bot_outbox WHERE id=?", (rid,)).fetchone()
+    assert row["delivered_at"] is not None
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_unknown_event_type_is_left_and_not_logged_every_tick(conn, caplog):
+    rid = _insert_outbox(conn, bot_id="bot_x", event_type="future_thing")
+    clock = _Clock()
+    tailer = OutboxTailer(bot_id="bot_x", conn=conn, owner_chat_id=9999,
+                          send_message_fn=AsyncMock(), clock=clock)
+    with caplog.at_level("WARNING", logger="bot_outbox_tailer"):
+        for _ in range(10):
+            asyncio.run(tailer._tick())
+    row = conn.execute("SELECT delivered_at FROM bot_outbox WHERE id=?", (rid,)).fetchone()
+    assert row["delivered_at"] is None
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1

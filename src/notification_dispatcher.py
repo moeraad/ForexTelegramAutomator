@@ -151,6 +151,51 @@ def dispatch_notification(
     return inserted
 
 
+def dispatch_alert_actions(
+    conn: sqlite3.Connection,
+    action_ids: list[int],
+    *,
+    source_channel_id: str = "",
+    route_id: str = "",
+) -> int:
+    """Queue a bot DM for every ALERT row among ``action_ids``.
+
+    ALERTs written straight into ``actions`` by the listener, the AI
+    pipeline (orchestrator) and the chart reader never pass through
+    api.py, which is the only other caller of dispatch_notification. With
+    a v2 bot binding (OutboxTailer) they were therefore saved but never
+    DM'd: AI errors, "AI flagged this message", chart unreadable /
+    levels refused, reconnect-replay notes. Never raises.
+    """
+    sent = 0
+    for aid in action_ids or []:
+        try:
+            row = conn.execute(
+                "SELECT action_type, payload_json, source_channel_id, route_id "
+                "FROM actions WHERE id = ?", (aid,),
+            ).fetchone()
+            if row is None or row[0] != "ALERT":
+                continue
+            try:
+                payload = json.loads(row[1] or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            sent += dispatch_notification(
+                conn,
+                event_type="alert",
+                action_id=aid,
+                source_channel_id=source_channel_id or (row[2] or ""),
+                route_id=route_id or (row[3] or ""),
+                extra_payload={
+                    "level": payload.get("level", "info"),
+                    "text": payload.get("text", ""),
+                },
+            )
+        except Exception:  # noqa: BLE001 - a DM must never break the caller
+            log.exception("dispatch_alert_actions failed for action %s", aid)
+    return sent
+
+
 def has_binding_for_destination(db_path: str | Path) -> bool:
     """True iff config has at least one binding covering this destination.
 

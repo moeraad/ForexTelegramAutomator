@@ -506,7 +506,7 @@ def run(
     except Exception as e:  # noqa: BLE001
         log.exception("chart read failed for msg_id=%s", msg_id)
         return _insert_alert(
-            conn, msg_id,
+            conn, msg_id, log_tags,
             f"[chart] could not read the chart for the open {awaiting.side} "
             f"({type(e).__name__}). "
             + _sl_note(naked_position_for(conn, awaiting.action_id)),
@@ -528,7 +528,7 @@ def run(
             return []
         if time.monotonic() >= deadline:
             return _insert_alert(
-                conn, msg_id,
+                conn, msg_id, log_tags,
                 f"[chart] read the chart ({_describe(reading)}) but the "
                 f"{awaiting.side} trade did not open within {int(wait_sec)}s; "
                 "levels not attached",
@@ -546,7 +546,7 @@ def run(
         fill = (quote[0] + quote[1]) / 2.0
     if fill is None:
         return _insert_alert(
-            conn, msg_id,
+            conn, msg_id, log_tags,
             f"[chart] read {_describe(reading)} but the fill price is unknown "
             "and the live price is stale; levels not attached",
         )
@@ -563,7 +563,7 @@ def run(
     if not ok:
         log.warning("chart_attach rejected msg_id=%s: %s", msg_id, reason)
         return _insert_alert(
-            conn, msg_id,
+            conn, msg_id, log_tags,
             f"[chart] not attached: {reason}. Read: {_describe(reading)}. "
             + _sl_note(pos),
         )
@@ -601,11 +601,20 @@ def _describe(r: ChartReading) -> str:
     )
 
 
-def _insert_alert(conn: sqlite3.Connection, msg_id: int, text: str) -> list[int]:
+def _insert_alert(conn: sqlite3.Connection, msg_id: int, log_tags: dict,
+                  text: str) -> list[int]:
     now = datetime.now(timezone.utc).isoformat()
     cur = conn.execute(
         "INSERT INTO actions(source_msg_id, action_type, payload_json, "
         "status, executed_at) VALUES(?, 'ALERT', ?, 'executed', ?)",
         (msg_id, json.dumps({"level": "warning", "text": text[:500]}), now),
     )
-    return [cur.lastrowid]
+    ids = [cur.lastrowid]
+    # Tags the row and queues the bot DM (dispatch_alert_actions).
+    from src.orchestrator import _tag_inserted_actions
+    _tag_inserted_actions(
+        conn, ids,
+        source_channel_id=(log_tags or {}).get("source_channel_id", ""),
+        route_id=(log_tags or {}).get("route_id", ""),
+    )
+    return ids

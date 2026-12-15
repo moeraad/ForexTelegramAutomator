@@ -137,19 +137,25 @@ def _tag_inserted_actions(
     of the two ids is provided.
 
     No-op when no ids are supplied OR when both ids are blank.
+
+    Every process_message return passes its ids through here, so this is
+    also where ALERT rows get queued for the bot (they never go through
+    api.py, the other place DMs are queued).
     """
     if not action_ids:
         return
-    if not source_channel_id and not route_id:
-        return
-    placeholders = ",".join("?" * len(action_ids))
-    conn.execute(
-        f"UPDATE actions SET "
-        f"  source_channel_id = COALESCE(?, source_channel_id), "
-        f"  route_id = COALESCE(?, route_id) "
-        f"WHERE id IN ({placeholders})",
-        (source_channel_id or None, route_id or None, *action_ids),
-    )
+    if source_channel_id or route_id:
+        placeholders = ",".join("?" * len(action_ids))
+        conn.execute(
+            f"UPDATE actions SET "
+            f"  source_channel_id = COALESCE(?, source_channel_id), "
+            f"  route_id = COALESCE(?, route_id) "
+            f"WHERE id IN ({placeholders})",
+            (source_channel_id or None, route_id or None, *action_ids),
+        )
+    from src.notification_dispatcher import dispatch_alert_actions
+    dispatch_alert_actions(conn, action_ids, source_channel_id=source_channel_id,
+                           route_id=route_id)
 
 
 def _insert_message(conn: sqlite3.Connection, tg_message_id: int, chat_id: int,
@@ -1256,7 +1262,7 @@ def _evaluator_worker(action_id: int, signal_dict: dict, db_path: str) -> None:
         # specific action (REVIEW.md P2).
         if conn is not None:
             try:
-                conn.execute(
+                _cur = conn.execute(
                     "INSERT INTO actions(source_msg_id, action_type, "
                     "payload_json, status, executed_at) "
                     "VALUES(NULL, 'ALERT', ?, 'executed', ?)",
@@ -1271,6 +1277,8 @@ def _evaluator_worker(action_id: int, signal_dict: dict, db_path: str) -> None:
                         datetime.now(timezone.utc).isoformat(),
                     ),
                 )
+                from src.notification_dispatcher import dispatch_alert_actions
+                dispatch_alert_actions(conn, [_cur.lastrowid])
             except Exception:
                 log.exception(
                     "evaluator worker: failed to write ALERT row for action_id=%s",

@@ -647,7 +647,7 @@ async def main() -> None:
                 "VALUES(?,?,?,?,1)",
                 (m.tg_message_id, config.TG_WATCHED_CHAT_ID, m.sender, m.text),
             )
-        conn.execute(
+        _alert_cur = conn.execute(
             "INSERT INTO actions(source_msg_id, action_type, payload_json, "
             "status, executed_at) "
             "VALUES(NULL, 'ALERT', ?, 'executed', "
@@ -658,6 +658,8 @@ async def main() -> None:
                         "without AI processing to avoid stale-history replay."
             }),),
         )
+        from src.notification_dispatcher import dispatch_alert_actions
+        dispatch_alert_actions(conn, [_alert_cur.lastrowid])
         log.info("first launch; archived %s historical messages (no AI)", len(missed))
     else:
         delay = int(get_setting(conn, "auto_execute_delay_sec")
@@ -676,7 +678,7 @@ async def main() -> None:
                 dispatch_target=dispatch_target,
             )
         )
-        conn.execute(
+        _alert_cur = conn.execute(
             "INSERT INTO actions(source_msg_id, action_type, payload_json, "
             "status, executed_at) "
             "VALUES(NULL, 'ALERT', ?, 'executed', "
@@ -688,6 +690,8 @@ async def main() -> None:
                         "older than the cap."
             }),),
         )
+        from src.notification_dispatcher import dispatch_alert_actions
+        dispatch_alert_actions(conn, [_alert_cur.lastrowid])
         log.info("backfill replay: processed=%s skipped=%s cap_min=%s",
                  processed, skipped, BACKFILL_MAX_AGE_MIN)
 

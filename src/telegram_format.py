@@ -208,22 +208,58 @@ def render_action_terminal(
     return line
 
 
+# Gold: this channel counts 1 pip = $0.10 of price.
+_PIP_SIZE = {"XAUUSD": 0.1}
+
+
+def _pnl_line(
+    *, side: str, symbol: str, entry: float | None, exit_price: float | None,
+    realized_pnl: float | None, had_partials: bool,
+) -> str:
+    """'💰 P/L +$182.16 · exit 3701.36 (+20.1 pips)' for the close DM.
+
+    ``realized_pnl`` is the EA's net total for the whole position: every
+    exit deal (staged partials included) with swap and commission. The pips
+    are the final exit against the fill price only.
+    """
+    if realized_pnl is None:
+        money = "💰 P/L unknown (MT5 history not available)"
+    else:
+        sign = "+" if realized_pnl >= 0 else "−"
+        money = f"{'💰' if realized_pnl >= 0 else '🔻'} P/L {sign}${abs(realized_pnl):,.2f}"
+        if had_partials:
+            money += " (incl. partial closes)"
+    if exit_price is None:
+        return money
+    part = f" · exit {exit_price:.2f}"
+    pip = _PIP_SIZE.get((symbol or "").upper())
+    if entry is not None and pip:
+        direction = 1 if (side or "").upper() == "BUY" else -1
+        pips = (exit_price - entry) * direction / pip
+        part += f" ({pips:+.1f} pips)"
+    return money + part
+
+
 def render_position_closed(
     *, ticket: int, side: str, symbol: str,
     volume: float | None, original_volume: float | None,
     entry: float | None, sl: float | None, tp: float | None,
     closed_at: str, reason: str,
+    exit_price: float | None = None,
+    realized_pnl: float | None = None,
 ) -> str:
     """Multi-line DM for a position that MT5 just closed."""
     def _fmt(v):
         return f"{v:.2f}" if v is not None else "-"
-    orig_str = (
-        f" of {_fmt(original_volume)} orig"
-        if original_volume is not None and original_volume != volume
-        else ""
-    )
+    had_partials = (original_volume is not None and volume is not None
+                    and original_volume != volume)
+    orig_str = f" of {_fmt(original_volume)} orig" if had_partials else ""
+    pnl = _pnl_line(side=side, symbol=symbol, entry=entry,
+                    exit_price=exit_price, realized_pnl=realized_pnl,
+                    had_partials=had_partials)
     return (
         f"🏁 #{ticket} {side} {symbol} closed @ {reason or 'unknown'}\n"
+        f"  {pnl}\n"
         f"  vol {_fmt(volume)}{orig_str}\n"
         f"  entry {_fmt(entry)} sl {_fmt(sl)} tp {_fmt(tp)}\n"
         f"  closed_at {closed_at}"

@@ -43,6 +43,8 @@ log = logging.getLogger("bot_outbox_tailer")
 
 _MAX_BACKOFF_SEC = 300.0
 _STILL_FAILING_LOG_SEC = 600.0
+_KNOWN_EVENT_TYPES = frozenset(
+    {"action_terminal", "action_parked", "alert", "position_closed"})
 
 
 # send_message_fn signature: async (chat_id: int, text: str, *, reply_markup=None) -> None
@@ -260,12 +262,21 @@ class OutboxTailer:
 
         text, reply_markup = self._render(conn, row, payload)
         if text is None:
-            # Unknown event_type — leave the row for a future build to handle.
+            if row["event_type"] in _KNOWN_EVENT_TYPES:
+                # Deliberately silent (an EA "noop_*" reply, or a closed-
+                # position row without a position id): nothing to send, so
+                # mark it done. Leaving it undelivered re-rendered it and
+                # logged "unknown event_type" every second (5.6k lines on
+                # 2026-12-15 for one row).
+                self._mark_delivered(conn, row)
+                return None
+            # Genuinely unknown event_type: leave the row for a future build,
+            # and back off like a failed send so it isn't logged every tick.
             log.warning(
                 "OutboxTailer: unknown event_type=%s row=%s; skipping",
                 row["event_type"], row["id"],
             )
-            return
+            return False
 
         try:
             kwargs: dict[str, Any] = {}
@@ -285,6 +296,10 @@ class OutboxTailer:
             self._fail_streak = 0
             self._last_err = ""
 
+        self._mark_delivered(conn, row)
+        return True
+
+    def _mark_delivered(self, conn: sqlite3.Connection, row: sqlite3.Row) -> None:
         # Mark delivered IN THE SAME DB the row came from. Step 14: this
         # matters when a multi-dest tailer is serving N DBs — the row's
         # outbox lives in conn X's DB, so the UPDATE has to land there.
@@ -464,7 +479,8 @@ class OutboxTailer:
             return None
         pos = conn.execute(
             "SELECT mt5_ticket, side, symbol, volume, original_volume, "
-            "       entry_price, sl, tp, closed_at, close_reason "
+            "       entry_price, sl, tp, closed_at, close_reason, "
+            "       exit_price, realized_pnl "
             "FROM positions WHERE id = ?",
             (pos_id,),
         ).fetchone()
@@ -475,4 +491,5 @@ class OutboxTailer:
             volume=pos["volume"], original_volume=pos["original_volume"],
             entry=pos["entry_price"], sl=pos["sl"], tp=pos["tp"],
             closed_at=pos["closed_at"], reason=pos["close_reason"] or "",
+            exit_price=pos["exit_price"], realized_pnl=pos["realized_pnl"],
         )
