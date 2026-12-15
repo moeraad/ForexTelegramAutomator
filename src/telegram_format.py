@@ -1,3 +1,6 @@
+import re
+
+
 def render_manual_prefix(payload: dict) -> str:
     """Prefix manual (GUI-placed) trades so DMs are unambiguous."""
     return "🛠 MANUAL " if isinstance(payload, dict) and payload.get("manual") else ""
@@ -220,6 +223,10 @@ def render_action_terminal(
         actual_volume=actual_volume,
         actual_sl=actual_sl,
     )
+    if action_type == "CLOSE_PARTIAL" and status == "executed":
+        partial = _partial_close_summary(ea_response)
+        if partial is not None:
+            body, ea_response = partial, ""
     head = f"{render_manual_prefix(payload)}{glyph} #{action_id} {action_type} {status}"
     if source_channel_name:
         head += f" [from: {source_channel_name}]"
@@ -239,6 +246,45 @@ def render_action_terminal(
     return line
 
 
+_PARTIAL_RESULT_RE = re.compile(
+    r"closed=(?P<closed>[\d.]+)\s+vol=(?P<before>[\d.]+)->(?P<after>[\d.]+)"
+    r"\s+pnl=(?P<pnl>-?[\d.]+)"
+)
+
+
+def _money(pnl: float) -> str:
+    sign = "+" if pnl >= 0 else "−"
+    return f"{'💰' if pnl >= 0 else '🔻'} P/L {sign}${abs(pnl):,.2f}"
+
+
+def _partial_close_summary(ea_response: str) -> str | None:
+    """'closed 0.49 of 0.98 lots · 💰 P/L +$182.16 · 0.49 left' from the EA's
+    CLOSE_PARTIAL reply 'closed=0.49 vol=0.98->0.49 pnl=182.16'. The P/L is
+    that partial deal's net result (profit + swap + commission)."""
+    m = _PARTIAL_RESULT_RE.search(ea_response or "")
+    if not m:
+        return None
+    closed, before, after = (float(m[k]) for k in ("closed", "before", "after"))
+    return (f"closed {closed:.2f} of {before:.2f} lots · {_money(float(m['pnl']))}"
+            f" · {after:.2f} left")
+
+
+def render_staged_partial(
+    *, ticket: int, side: str, symbol: str, closed: float,
+    original_volume: float, remaining: float, pnl: float,
+    new_sl: float | None, partial_no: int | None,
+) -> str:
+    """'TP hit — partial close #1 · SELL XAUUSD · closed 0.23 of 0.92 lots ·
+    💰 P/L +$45.10 · 0.69 left · SL → 3703.37' (EA staged TP1/TP2 close)."""
+    which = f" #{partial_no}" if partial_no else ""
+    text = (f"TP hit — partial close{which} · {side} {symbol} #{ticket}\n"
+            f"  closed {closed:.2f} of {original_volume:.2f} lots · "
+            f"{_money(pnl)} · {remaining:.2f} left")
+    if new_sl:
+        text += f"\n  SL → {new_sl:.2f}"
+    return text
+
+
 # Gold: this channel counts 1 pip = $0.10 of price.
 _PIP_SIZE = {"XAUUSD": 0.1}
 
@@ -256,8 +302,7 @@ def _pnl_line(
     if realized_pnl is None:
         money = "💰 P/L unknown (MT5 history not available)"
     else:
-        sign = "+" if realized_pnl >= 0 else "−"
-        money = f"{'💰' if realized_pnl >= 0 else '🔻'} P/L {sign}${abs(realized_pnl):,.2f}"
+        money = _money(realized_pnl)
         if had_partials:
             money += " (incl. partial closes)"
     if exit_price is None:

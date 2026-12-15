@@ -460,7 +460,7 @@ class OutboxTailer:
 
     def _render_alert(self, row: sqlite3.Row, payload: dict) -> str:
         level = payload.get("level", "info")
-        prefix = {"warning": "⚠️", "critical": "🚨"}.get(level, "ℹ️")
+        prefix = {"warning": "⚠️", "critical": "🚨", "partial": "🎯"}.get(level, "ℹ️")
         text = payload.get("text", "(no alert text)")
         return f"{prefix} {text}"
 

@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -678,6 +678,57 @@ def build_app(
             ).fetchall()
         return {"positions": [dict(r) for r in rows]}
 
+    def _notify_staged_partial(ticket: int, row, body: PositionUpdateBody) -> None:
+        """DM the operator when the EA's staged TP1/TP2 close takes a partial.
+
+        Those closes run inside the EA (ManagePlans) with no action row, so
+        nothing told the operator; the EA does send the deal's net P/L as
+        ``realized_pnl_delta``. A channel "close half" (CLOSE_PARTIAL) also
+        lands here, but its action is 'claimed' while the EA runs it and its
+        own terminal DM already shows the P/L, so it is skipped. Never raises.
+        """
+        if body.realized_pnl_delta is None:
+            return
+        try:
+            busy = conn.execute(
+                "SELECT 1 FROM actions WHERE action_type='CLOSE_PARTIAL' AND ("
+                "  status='claimed' OR (status='executed' AND executed_at >= ?)"
+                ") LIMIT 1",
+                ((datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat(),),
+            ).fetchone()
+            if busy is not None:
+                return
+            pos = conn.execute(
+                "SELECT id, action_id, side, symbol, original_volume, "
+                "       partial_close_count FROM positions WHERE mt5_ticket=?",
+                (ticket,),
+            ).fetchone()
+            if pos is None:
+                return
+            from src.telegram_format import render_staged_partial
+            text = render_staged_partial(
+                ticket=ticket, side=pos["side"], symbol=pos["symbol"],
+                closed=row["volume"] - body.volume,
+                original_volume=pos["original_volume"] or row["volume"],
+                remaining=body.volume, pnl=body.realized_pnl_delta,
+                new_sl=body.sl, partial_no=pos["partial_close_count"],
+            )
+            meta = None
+            if pos["action_id"] is not None:
+                meta = conn.execute(
+                    "SELECT source_channel_id, route_id FROM actions WHERE id=?",
+                    (pos["action_id"],),
+                ).fetchone()
+            from src.notification_dispatcher import dispatch_notification
+            dispatch_notification(
+                conn, event_type="alert", action_id=pos["action_id"],
+                source_channel_id=meta["source_channel_id"] if meta else None,
+                route_id=meta["route_id"] if meta else None,
+                extra_payload={"level": "partial", "text": text},
+            )
+        except Exception:  # noqa: BLE001 - a DM must never fail the EA's POST
+            log.exception("staged-partial DM failed for ticket=%s", ticket)
+
     @app.post("/positions/{ticket}/update")
     def update_position(ticket: int, body: PositionUpdateBody):
         """EA calls this after partial closes or SL moves so the DB reflects
@@ -753,6 +804,7 @@ def build_app(
                 "position_partial ticket=%s vol_before=%s vol_after=%s",
                 ticket, row["volume"], body.volume,
             )
+            _notify_staged_partial(ticket, row, body)
         if body.sl is not None and row["sl"] != body.sl:
             trades.info(
                 "position_sl_moved ticket=%s sl_before=%s sl_after=%s",
