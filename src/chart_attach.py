@@ -376,13 +376,16 @@ def check_reading(
             return False, f"SELL SL {reading.sl} is not above the entry {hi}"
         if not all(tp < lo for tp in reading.tps):
             return False, f"SELL TPs {reading.tps} are not all below the entry {lo}"
-    if quote is None:
-        return False, "live price is stale, cannot check the chart levels"
-    bid, ask = quote
-    if is_buy and not reading.sl < bid:
-        return False, f"BUY SL {reading.sl} is at or above the live bid {bid}"
-    if not is_buy and not reading.sl > ask:
-        return False, f"SELL SL {reading.sl} is at or below the live ask {ask}"
+    # A stale/missing live price skips only the SL-vs-price check (operator
+    # decision 2026-12-15, after a correct chart was dropped for a stale
+    # heartbeat). The EA still refuses an SL already past the price
+    # (invalid_stop_attach), so nothing unsafe reaches the broker.
+    if quote is not None:
+        bid, ask = quote
+        if is_buy and not reading.sl < bid:
+            return False, f"BUY SL {reading.sl} is at or above the live bid {bid}"
+        if not is_buy and not reading.sl > ask:
+            return False, f"SELL SL {reading.sl} is at or below the live ask {ask}"
     gap = 0.0 if lo <= fill <= hi else min(abs(fill - lo), abs(fill - hi))
     if gap > max_entry_gap:
         return False, (

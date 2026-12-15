@@ -129,9 +129,18 @@ def test_check_rejects_tp_above_entry_for_sell():
     assert not ok and "TPs" in reason
 
 
-def test_check_rejects_stale_market():
-    ok, reason = _check(quote=None)
-    assert not ok and "stale" in reason
+def test_check_stale_market_skips_only_the_live_price_check():
+    # Operator decision 2026-12-15: a stale heartbeat must not drop a good
+    # chart; the EA refuses an SL past the price itself.
+    assert _check(quote=None) == (True, "")
+
+
+def test_check_stale_market_still_checks_geometry_and_gap():
+    ok, reason = _check({**GOOD_SELL, "sl": 4845}, quote=None)
+    assert not ok and "not above the entry" in reason
+    ok, reason = _check({**GOOD_SELL, "entry_low": 4900, "entry_high": 4902, "sl": 4920},
+                        quote=None)
+    assert not ok and "likely misread" in reason
 
 
 def test_check_rejects_sl_through_live_price():
@@ -260,6 +269,24 @@ def test_run_attaches_live_case_wide_chart_sl(conn):
     assert len(rows) == 1
     p = json.loads(rows[0]["payload_json"])
     assert (p["sl"], p["tps"]) == (3671.23, [3747.68])
+    assert _actions(conn, "ALERT") == []
+
+
+def test_run_attaches_live_case_with_stale_price(conn):
+    """2026-12-15 ch_hadi_vip: SELL opened 3703.37 with no SL; the chart
+    (SL 3720.27, TP 3629.57) was dropped because the price was stale."""
+    _market(conn, bid=3703.2, ask=3703.5, age_sec=300)
+    mid = _message(conn)
+    aid = _open_instant(conn, mid, side="SELL")
+    _naked_position(conn, aid, side="SELL", entry=3703.37, sl=0.0)
+    chart = {"readable": True, "side": "SELL", "entry_low": 3707.19,
+             "entry_high": 3707.19, "sl": 3720.27, "tps": [3629.57]}
+    awaiting = chart_attach.find_awaiting_trade(conn, symbol="XAUUSD", window_min=30)
+    _run(conn, _ai(chart=chart), awaiting, mid)
+    rows = _actions(conn, "ATTACH_SIGNAL")
+    assert len(rows) == 1
+    p = json.loads(rows[0]["payload_json"])
+    assert (p["sl"], p["tps"]) == (3720.27, [3629.57])
     assert _actions(conn, "ALERT") == []
 
 
