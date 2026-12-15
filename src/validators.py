@@ -266,6 +266,9 @@ class AttachSignalAction(BaseModel):
     sl: float = Field(gt=0)
     tps: list[float] = Field(min_length=1, max_length=3)
     comment: str = ""
+    # TPs the chart reader interpolated from the price axis (no printed
+    # label). Display-only: the EA reads "tps" and ignores this key.
+    estimated_tps: list[float] = Field(default_factory=list)
 
     @field_validator("symbol")
     @classmethod

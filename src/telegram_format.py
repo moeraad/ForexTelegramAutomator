@@ -1,6 +1,18 @@
 import re
 
 
+def _attach_tps(payload: dict, sep: str, fmt) -> str:
+    """Join an ATTACH_SIGNAL's TPs, prefixing axis-estimated ones with ~."""
+    est = [e for e in (payload.get("estimated_tps") or [])
+           if isinstance(e, (int, float))]
+    parts = []
+    for t in payload.get("tps", []) or []:
+        mark = "~" if isinstance(t, (int, float)) and any(
+            abs(t - e) < 0.01 for e in est) else ""
+        parts.append(mark + fmt(t))
+    return sep.join(parts)
+
+
 def render_manual_prefix(payload: dict) -> str:
     """Prefix manual (GUI-placed) trades so DMs are unambiguous."""
     return "🛠 MANUAL " if isinstance(payload, dict) and payload.get("manual") else ""
@@ -47,11 +59,13 @@ def render_action_notification(
             f"Source: \"{source_text[:120]}\"{reply}"
         )
     if action_type == "ATTACH_SIGNAL":
-        tps = " / ".join(str(t) for t in payload.get("tps", []))
+        tps = _attach_tps(payload, " / ", str)
         chart_note = (
             "🖼 Levels read from the chart image\n\n"
             if payload.get("comment") == "from chart image" else ""
         )
+        if payload.get("estimated_tps"):
+            chart_note += "~ = TP estimated from the chart's price axis\n\n"
         return (
             f"📎 ATTACH SIGNAL #{action_id}  (auto {when})\n\n"
             f"{chart_note}"
@@ -155,7 +169,7 @@ def _payload_summary(
         return head
     if action_type == "ATTACH_SIGNAL":
         # "SELL SL 3720.27 · TP 3629.57 · from the chart image"
-        tps = " / ".join(f"{t:g}" for t in payload.get("tps", []) or [])
+        tps = _attach_tps(payload, " / ", lambda t: f"{t:g}")
         sl = payload.get("sl")
         out = f"{payload.get('side','?')} SL {sl:g}" if isinstance(sl, (int, float)) \
             else f"{payload.get('side','?')} SL {sl}"
@@ -163,6 +177,8 @@ def _payload_summary(
             out += f" · TP {tps}"
         if payload.get("comment") == "from chart image":
             out += " · from the chart image"
+        if payload.get("estimated_tps"):
+            out += " (~ = estimated from the price axis)"
         return out
     if action_type == "MOVE_SL":
         return f"price={payload.get('price')}"

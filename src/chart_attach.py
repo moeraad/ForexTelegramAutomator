@@ -72,8 +72,15 @@ How these charts are drawn (TradingView long/short position tool, the usual case
   written on the chart. Use the exact digits shown.
 
 Rules:
-- Report only what is printed on the chart. Never estimate a price from
-  pixel position alone; if a level has no readable price label, it is unreadable.
+- ENTRY and STOP LOSS must come from a printed price (badge, label or text).
+  Never estimate them; if either has no readable price, it is unreadable.
+- A TAKE PROFIT line (marked TP/TP1/TP2/TP3, or the profit zone's far edge)
+  with no printed price MAY be estimated from the right price axis: find the
+  two printed axis prices just above and just below the line, measure where
+  the line sits between them, and interpolate linearly (the axis is linear).
+  Cross-check against any coloured price badges near the line. Round to one
+  decimal. Put every estimated value in "estimated_tps" as well as in "tps".
+  Never estimate a TP that has its own printed price: use the printed one.
 - side is BUY when the profit zone is above entry, SELL when it is below.
 - tps are ordered nearest-to-entry first, at most 3.
 - If the image is not a trade-setup chart, or the SL or every TP is
@@ -82,6 +89,7 @@ Rules:
 Output a single JSON object and nothing else:
 {"readable": true|false, "side": "BUY"|"SELL", "entry_low": <number>,
  "entry_high": <number>, "sl": <number>, "tps": [<number>, ...],
+ "estimated_tps": [<number>, ...],
  "note": "<short: what you saw, or why unreadable>"}
 """
 
@@ -95,6 +103,9 @@ class ChartReading:
     sl: float = 0.0
     tps: list[float] = field(default_factory=list)
     note: str = ""
+    # TPs whose price was interpolated from the axis (no printed label).
+    # Always a subset of ``tps``.
+    estimated_tps: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -297,7 +308,11 @@ def parse_reading(raw: str) -> ChartReading:
     data = json.loads(_extract_json(raw))
     if not data.get("readable"):
         return ChartReading(readable=False, note=str(data.get("note", "")))
-    tps = [float(t) for t in (data.get("tps") or []) if t is not None]
+    tps = [float(t) for t in (data.get("tps") or []) if t is not None][:3]
+    est_raw = [float(t) for t in (data.get("estimated_tps") or []) if t is not None]
+    # Keep only estimates that are actually among the reported TPs (the model
+    # may round one list differently from the other: match within 1 cent).
+    estimated = [t for t in tps if any(abs(t - e) < 0.01 for e in est_raw)]
     lo = float(data.get("entry_low") or 0)
     hi = float(data.get("entry_high") or lo)
     if lo > hi:
@@ -307,8 +322,9 @@ def parse_reading(raw: str) -> ChartReading:
         side=str(data.get("side", "")).upper(),
         entry_low=lo, entry_high=hi,
         sl=float(data.get("sl") or 0),
-        tps=tps[:3],
+        tps=tps,
         note=str(data.get("note", "")),
+        estimated_tps=estimated,
     )
 
 
@@ -574,6 +590,7 @@ def run(
         symbol=awaiting.symbol, side=awaiting.side,
         entry_low=reading.entry_low, entry_high=reading.entry_high,
         sl=reading.sl, tps=reading.tps, comment="from chart image",
+        estimated_tps=reading.estimated_tps,
     )
     ids = _persist_actions(
         conn, msg_id, [action], ai_log_path, auto_execute_delay_sec,
@@ -594,11 +611,16 @@ def run(
 def _describe(r: ChartReading) -> str:
     if not r.readable:
         return "unreadable"
-    tps = "/".join(f"{t:g}" for t in r.tps)
-    return (
+    tps = "/".join(
+        (f"~{t:g}" if t in r.estimated_tps else f"{t:g}") for t in r.tps
+    )
+    out = (
         f"{r.side} entry {r.entry_low:g}–{r.entry_high:g}, "
         f"SL {r.sl:g}, TP {tps}"
     )
+    if r.estimated_tps:
+        out += " (~ = estimated from the price axis)"
+    return out
 
 
 def _insert_alert(conn: sqlite3.Connection, msg_id: int, log_tags: dict,
