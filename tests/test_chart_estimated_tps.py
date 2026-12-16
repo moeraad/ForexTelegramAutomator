@@ -88,3 +88,27 @@ def test_terminal_message_unchanged_without_estimates():
     p = {k: v for k, v in PAYLOAD.items() if k != "estimated_tps"}
     text = render_action_terminal(9, "ATTACH_SIGNAL", "executed", p, "")
     assert "~" not in text and "estimated" not in text
+
+
+def test_prompt_makes_a_drawn_tp_line_the_only_tp():
+    p = chart_attach.CHART_READER_PROMPT
+    assert "those marked lines are the ONLY take-profit levels" in p
+    assert "far" in p and "edge is then NOT a take profit" in p
+
+
+def test_run_attaches_a_single_estimated_tp(conn):
+    # 2026-12-16 chart: SELL 3667.54, SL 3681.52, unlabeled TP line ~3641.5;
+    # the box edge 3583.24 is not a TP.
+    chart = {"readable": True, "side": "SELL", "entry_low": 3667.54,
+             "entry_high": 3667.54, "sl": 3681.52, "tps": [3641.5],
+             "estimated_tps": [3641.5], "note": "TP line only"}
+    _market(conn, bid=3667.0, ask=3667.3)
+    mid = _message(conn)
+    aid = _open_instant(conn, mid, side="SELL")
+    _naked_position(conn, aid, side="SELL", entry=3667.29, sl=0.0)
+    awaiting = chart_attach.find_awaiting_trade(conn, symbol="XAUUSD", window_min=30)
+    _run(conn, _ai(chart=chart), awaiting, mid)
+    rows = _actions(conn, "ATTACH_SIGNAL")
+    assert len(rows) == 1
+    p = json.loads(rows[0]["payload_json"])
+    assert (p["sl"], p["tps"], p["estimated_tps"]) == (3681.52, [3641.5], [3641.5])

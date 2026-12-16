@@ -70,9 +70,12 @@ PENDING_SITUATION = (
 CHART_GUIDE = """\
 How these charts are drawn (TradingView long/short position tool, the usual case):
 - The RED/pink shaded zone is the risk zone; its far edge is the STOP LOSS.
-- The GREEN or PURPLE/lavender shaded zone is the profit zone; its far edge is
-  the TAKE PROFIT. Extra horizontal lines/labels inside or beyond it marked
-  TP1/TP2/TP3 are additional take-profit levels.
+- The GREEN or PURPLE/lavender shaded zone is the profit zone.
+- TAKE PROFIT: when a horizontal line marked TP (or TP1/TP2/TP3) is drawn,
+  those marked lines are the ONLY take-profit levels. The profit zone's far
+  edge is then NOT a take profit, even when it has a printed price badge:
+  leave it out of "tps". Only when no TP line is drawn is the profit zone's
+  far edge the take profit.
 - The line where the two zones meet is the ENTRY. An entry band drawn as a
   small rectangle gives entry_low/entry_high; a single line means
   entry_low == entry_high.
@@ -82,8 +85,8 @@ How these charts are drawn (TradingView long/short position tool, the usual case
 Rules:
 - ENTRY and STOP LOSS must come from a printed price (badge, label or text).
   Never estimate them; if either has no readable price, it is unreadable.
-- A TAKE PROFIT line (marked TP/TP1/TP2/TP3, or the profit zone's far edge)
-  with no printed price MAY be estimated from the right price axis: find the
+- A TAKE PROFIT line (marked TP/TP1/TP2/TP3) with no printed price
+  MAY be estimated from the right price axis: find the
   two printed axis prices just above and just below the line, measure where
   the line sits between them, and interpolate linearly (the axis is linear).
   Cross-check against any coloured price badges near the line. Round to one
