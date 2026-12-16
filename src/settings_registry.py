@@ -160,7 +160,10 @@ SETTINGS: tuple[Setting, ...] = (
     # chosen. When `signal_zone` is selected but the plan has no zone data
     # (e.g. naked OPEN_INSTANT before ATTACH_SIGNAL fires), the EA silently
     # falls back to entry_fill.
-    Setting("be_target", "str", "destination", "signal_zone"),
+    # NOTE 2026-12-16: the EA no longer reads be_target or
+    # be_signal_zone_position. Breakeven is always the actual fill + costs
+    # (net P/L = 0); a zone anchor closed "breakeven" trades at a loss.
+    Setting("be_target", "str", "destination", "entry_fill"),
     # Where in the signal's entry zone to anchor BE when
     # `be_target = "signal_zone"`. Price-range positional: `low` =
     # entry_low (more conservative SL for BUYs, more aggressive for SELLs),

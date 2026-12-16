@@ -851,43 +851,6 @@ _TUNING_SECTIONS: list[tuple[str, list[_Field]]] = [
                    "uses LotsPer100Balance + MaxLotsPerSignal only)."
                ),
                opts=(0.0, 20.0, 0.1)),
-        _Field("be_target", "Break-even base price", "choice",
-               tooltip=(
-                   "Which price to use as the BE anchor when MOVE_SL_BE "
-                   "fires.\n\n"
-                   "• Signal zone — a position within the signal's "
-                   "entry_low/entry_high zone (see next setting). "
-                   "Default.\n"
-                   "• Entry fill price — the position's actual broker "
-                   "fill price (legacy behavior).\n\n"
-                   "The cost offset (commission + swap) is added on "
-                   "top of whichever base is chosen, so 'true "
-                   "break-even' is always honored. Falls back to entry "
-                   "fill when signal_zone has no zone data (e.g. naked "
-                   "OPEN_INSTANT before ATTACH_SIGNAL)."
-               ),
-               opts=([
-                   ("Signal zone", "signal_zone"),
-                   ("Entry fill price", "entry_fill"),
-               ],),
-               editable=False),
-        _Field("be_signal_zone_position", "BE position in signal zone", "choice",
-               tooltip=(
-                   "When 'Break-even base price' = Signal zone, this "
-                   "picks where in the entry_low/entry_high zone the "
-                   "BE anchor sits.\n\n"
-                   "• Low — entry_low (for a BUY: more room / wider "
-                   "SL; for a SELL: tighter SL / more profit locked).\n"
-                   "• Middle — midpoint of the zone (neutral default).\n"
-                   "• High — entry_high (mirror of Low).\n\n"
-                   "Ignored when base price = Entry fill price."
-               ),
-               opts=([
-                   ("Low end of zone (entry_low)", "low"),
-                   ("Middle of zone", "mid"),
-                   ("High end of zone (entry_high)", "high"),
-               ],),
-               editable=False),
     ]),
     ("INSTANT OPEN FALLBACK", [
         _Field("instant_risk_percent", "Emergency SL risk (%)", "float",

@@ -1039,20 +1039,13 @@ string BePositionLive() {
 // Returns 0.0 when the caller should use the legacy `entry_fill` path
 // (signal_zone selected but no zone data available).
 double BeBasePriceForTicket(ulong ticket) {
-   string target = BeTargetLive();
-   if(target != "signal_zone") return 0.0;  // signals fallback to entry_fill
-   int idx = FindPlanIdx(ticket);
-   if(idx < 0) return 0.0;
-   double el = g_plans[idx].entryLow;
-   double eh = g_plans[idx].entryHigh;
-   // Naked OPEN_INSTANT plans registered before ATTACH_SIGNAL carry
-   // zone=0/0 (see DoOpenInstant's emergency plan). Treat as no-zone.
-   if(el <= 0.0 || eh <= 0.0) return 0.0;
-   if(el > eh) { double t = el; el = eh; eh = t; }
-   string pos = BePositionLive();
-   if(pos == "low")  return el;
-   if(pos == "high") return eh;
-   return (el + eh) / 2.0;
+   // Operator decision 2026-12-16: breakeven means net P/L = 0, so BE is
+   // ALWAYS anchored on the position's actual fill (TrueBreakEvenSl then
+   // adds commission + swap). A signal-zone anchor put a SELL's stop above
+   // its fill (and a BUY's below) whenever the fill beat the zone (instant
+   // trades, chased fills), so a "breakeven" hit closed at a loss. The
+   // be_target / be_signal_zone_position settings are no longer read.
+   return 0.0;
 }
 
 // Cached InstantOpen fallback settings. Mirror the same 60s-cached
@@ -2450,6 +2443,15 @@ double TrueBreakEvenSl(ulong ticket, double basePriceOverride = 0.0) {
    double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
    if(isBuy  && be >= bid) be = base;
    if(!isBuy && be <= ask) be = base;
+   // Round TOWARD profit (BUY up, SELL down): plain rounding could put
+   // the stop a fraction of a tick on the losing side of zero.
+   if(ts > 0.0) {
+      double steps = be / ts;
+      double r = isBuy ? MathCeil(steps - 1e-9) : MathFloor(steps + 1e-9);
+      double rounded = r * ts;
+      bool ok = isBuy ? (rounded < bid) : (rounded > ask);
+      if(ok) be = rounded;
+   }
 
    return NormalizeDouble(be, digits);
 }
