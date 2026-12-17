@@ -85,7 +85,7 @@ def _load_profile(name: str | None = None) -> dict:
 _TEMPLATE = Template("""${header}
 
 ABOUT THIS SYSTEM (HARD INVARIANTS — non-negotiable):
-- Symbol is always ${symbol}. Any other instrument → category="context" with ALERT level="warning" text="[symbol-mismatch] signal for <X>, only ${symbol} is traded". Zero trade actions.
+- Symbol is always ${symbol}. The channel also calls ${symbol}: ${symbol_names}. These names ARE ${symbol} — never a symbol mismatch. Any other instrument → category="context" with ALERT level="warning" text="[symbol-mismatch] signal for <X>, only ${symbol} is traded". Zero trade actions.
 - AT MOST ONE open position at a time. Operate ONLY on the singleton in SYSTEM STATE. Channel framing that implies multiple parallel positions is to be ignored.
 - Management actions (MOVE_SL_BE, MOVE_SL, CLOSE_PARTIAL, CLOSE_FULL, REINFORCE, TIGHTEN_SL, MODIFY_TPS, CANCEL_PENDING) carry NO ticket field. The EA infers the open position from state. Never emit mt5_ticket on these.
 
@@ -177,7 +177,7 @@ CLOSE_FULL — close the entire open position.
 REOPEN_LAST — re-enter the last-closed position at market. Only fires if no position is currently open.
   {"type":"REOPEN_LAST","within_hours":24}
 
-REINFORCE — close current (any PnL) and re-enter same direction with prior params. ONLY emit when message contains explicit "reinforce/add to/double down" wording (see vocabulary table). Plain "we continue", "still in", "stay strong", congratulatory exclamations are CONTEXT, NOT REINFORCE.
+REINFORCE — close current (any PnL) and re-enter same direction with prior params. ONLY emit when message contains explicit "reinforce/add to/double down" wording (see vocabulary table). Plain "we continue", "still in", "stay strong", congratulatory exclamations are CONTEXT, NOT REINFORCE. "Use double lots" / "with double lots" next to a buy/sell command is a lot-size note, NOT REINFORCE: handle the command alone (bare "<side> now" with no position open → OPEN_INSTANT; same side already open → ZERO actions, category="context").
   {"type":"REINFORCE","side":"BUY"|"SELL"}
 
 TIGHTEN_SL — reduce SL distance by `by_fraction` (default 0.5).
@@ -292,6 +292,24 @@ ${worked_examples}
 Be precise. Output JSON ONLY.""")
 
 
+# Everyday names for a symbol. Without them the model once read
+# "Gold sell now" as a non-XAUUSD signal and raised [symbol-mismatch].
+_BUILTIN_SYMBOL_NAMES: dict[str, tuple[str, ...]] = {
+    "XAUUSD": ("Gold", "XAU", "XAU/USD", "GOLD", "ذهب", "الذهب", "دهب", "الدهب"),
+    "XAGUSD": ("Silver", "XAG", "XAG/USD", "فضة", "الفضة"),
+}
+
+
+def symbol_names(symbol: str, aliases=None) -> str:
+    """Comma-joined names the channel may use for ``symbol``."""
+    names: list[str] = []
+    for n in list(_BUILTIN_SYMBOL_NAMES.get(symbol.upper(), ())) + list(aliases or []):
+        n = str(n).strip()
+        if n and n.lower() != symbol.lower() and n.lower() not in {x.lower() for x in names}:
+            names.append(n)
+    return ", ".join(f'"{n}"' for n in names) or f'"{symbol}"'
+
+
 def _render_system_prompt_from_data(p: dict) -> str:
     """Render the interpreter system prompt from a parsed profile dict.
 
@@ -307,8 +325,10 @@ def _render_system_prompt_from_data(p: dict) -> str:
     degrades to "no channel-specific indicators yet, rely on the
     universal definitions" — still effective on its own.
     """
+    symbol = p.get("symbol", "XAUUSD")
     return _TEMPLATE.substitute(
-        symbol=p.get("symbol", "XAUUSD"),
+        symbol=symbol,
+        symbol_names=symbol_names(symbol, p.get("symbol_aliases")),
         promo_indicators=p.get("promo_indicators", ""),
         header=p["header"],
         vocabulary_table=p["vocabulary_table"],
