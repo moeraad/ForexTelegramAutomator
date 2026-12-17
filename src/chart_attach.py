@@ -174,21 +174,21 @@ def find_awaiting_trade(
 ) -> AwaitingTrade | None:
     """The most recent OPEN_INSTANT still waiting for its levels, or None.
 
-    Waiting means: inserted within ``window_min`` minutes, not failed or
-    rejected, and either no position yet (still on its way to the EA) or a
-    position that is open and still naked. A queued or executed
-    ATTACH_SIGNAL after it means the levels are already handled.
+    Waiting means: not failed or rejected, and either no position yet
+    (still on its way to the EA, and inserted within ``window_min``
+    minutes) or a position that is open and still naked. An open naked
+    trade waits however old it is: it has no SL until levels arrive
+    (2026-12-16: the chart came 23 minutes after the open). A queued or
+    executed ATTACH_SIGNAL after it means the levels are already handled.
     """
     since = (
         datetime.now(timezone.utc) - timedelta(minutes=window_min)
     ).isoformat()
     row = conn.execute(
-        "SELECT id, payload_json FROM actions "
+        "SELECT id, payload_json, created_at FROM actions "
         "WHERE action_type='OPEN_INSTANT' "
         "  AND status IN ('pending','sent','claimed','executed') "
-        "  AND created_at >= ? "
         "ORDER BY id DESC LIMIT 1",
-        (_sqlite_ts(since),),
     ).fetchone()
     if row is None:
         return None
@@ -204,6 +204,8 @@ def find_awaiting_trade(
         (row["id"],),
     ).fetchone()
     if pos is not None and (pos["status"] != "open" or not pos["is_naked"]):
+        return None
+    if pos is None and (row["created_at"] or "") < _sqlite_ts(since):
         return None
     if _attach_already_queued(conn, row["id"]):
         return None

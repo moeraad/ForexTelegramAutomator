@@ -611,6 +611,42 @@ def _process_message_core(
                 msg_id, reply_to_tg_message_id,
             )
 
+    # Deterministic channel rules (src/channel_rules.py): a same-side
+    # repeat "buy now" does nothing (and leaves the chart pass free to
+    # attach levels); "Target <price>" replied to the open trade's signal
+    # sets its TP. They run before the phrase matcher, which used to read
+    # "use double lots" as REINFORCE.
+    from src import channel_rules
+    _rule = channel_rules.apply(
+        conn, text, chat_id=chat_id,
+        reply_to_tg_message_id=reply_to_tg_message_id,
+        symbol=(profile.symbol if profile is not None else "XAUUSD"),
+    )
+    if _rule is not None:
+        _log_with_tags({
+            "msg_id": msg_id, "stage": "channel_rules",
+            "rule": _rule.rule, "reason": _rule.reason,
+            "actions": [a.type for a in _rule.actions],
+        })
+        _record_pipeline_decision(
+            "trigger_text", _rule.rule, meta={"reason": _rule.reason},
+        )
+        trades.info(
+            "channel_rule msg_id=%s rule=%s types=[%s] (%s)",
+            msg_id, _rule.rule, ",".join(a.type for a in _rule.actions),
+            _rule.reason,
+        )
+        if not _rule.actions:
+            return []
+        ids = _persist_actions(
+            conn, msg_id, _apply_route_rules(_rule.actions), ai_log_path,
+            auto_execute_delay_sec, is_backfill=is_backfill,
+            payload_extras=_route_payload_extras(),
+        )
+        _tag_inserted_actions(conn, ids, source_channel_id=source_channel_id,
+                              route_id=route_id)
+        return ids
+
     matched_actions: list[Action] | None = None
     matcher_meta: dict = {}
     try:
