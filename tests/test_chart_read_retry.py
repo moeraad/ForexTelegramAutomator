@@ -36,7 +36,7 @@ def test_bad_answer_is_retried_with_more_room(conn, tmp_path, bad):
     ai, opens, alerts = _limit(conn, tmp_path, [bad, _answer(json.dumps(CHART))])
     p = json.loads(opens[0]["payload_json"])
     assert (p["side"], p["entry_low"], p["sl"], p["tps"]) == (
-        "BUY", 3647.08, 3639.70, [3663.3])
+        "BUY", 3647.08, 3639.70, [3662.8])
     budgets = [c.kwargs["max_output_tokens"]
                for c in ai._provider.interpret.call_args_list]
     assert len(budgets) == 2 and 1024 < budgets[0] < budgets[1]

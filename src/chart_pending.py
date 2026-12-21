@@ -303,7 +303,10 @@ def run(
         sl=reading.sl, tps=reading.tps, comment="from chart image",
         pending=True, pending_type="limit",
     )
-    extras = {"estimated_tps": reading.estimated_tps} if reading.estimated_tps else None
+    extras = {
+        "estimated_tps": reading.estimated_tps,
+        "tp_safety_margin": reading.tp_safety_margin,
+    } if reading.estimated_tps else None
     ids = _persist_actions(
         conn, msg_id, [action], ai_log_path, auto_execute_delay_sec,
         is_backfill=False, payload_extras=extras,

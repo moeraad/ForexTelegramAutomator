@@ -13,6 +13,14 @@ def _attach_tps(payload: dict, sep: str, fmt) -> str:
     return sep.join(parts)
 
 
+def _estimate_note(payload: dict) -> str:
+    """What "~" means on this action's TPs, or "" when none is estimated."""
+    if not payload.get("estimated_tps"):
+        return ""
+    from src.chart_attach import estimate_note
+    return estimate_note(payload.get("tp_safety_margin"))
+
+
 def render_manual_prefix(payload: dict) -> str:
     """Prefix manual (GUI-placed) trades so DMs are unambiguous."""
     return "🛠 MANUAL " if isinstance(payload, dict) and payload.get("manual") else ""
@@ -46,7 +54,7 @@ def render_action_notification(
             kind = "LIMIT order" if payload.get("pending") else "signal"
             image_note = f"🖼 {kind} levels read from the chart image\n"
             if payload.get("estimated_tps"):
-                image_note += "~ = TP estimated from the chart's price axis\n"
+                image_note += _estimate_note(payload) + "\n"
             image_note += "\n"
         if payload.get("image_corrected"):
             reason = payload.get("image_fallback_reason", "")
@@ -71,7 +79,7 @@ def render_action_notification(
             if payload.get("comment") == "from chart image" else ""
         )
         if payload.get("estimated_tps"):
-            chart_note += "~ = TP estimated from the chart's price axis\n\n"
+            chart_note += _estimate_note(payload) + "\n\n"
         return (
             f"📎 ATTACH SIGNAL #{action_id}  (auto {when})\n\n"
             f"{chart_note}"
@@ -187,7 +195,7 @@ def _payload_summary(
         if payload.get("comment") == "from chart image":
             out += " · from the chart image"
         if payload.get("estimated_tps"):
-            out += " (~ = estimated from the price axis)"
+            out += f" ({_estimate_note(payload)})"
         return out
     if action_type == "MOVE_SL":
         return f"price={payload.get('price')}"

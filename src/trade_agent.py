@@ -86,6 +86,9 @@ Rules:
   price could not be checked (the app and the EA re-check it).
 - Reply in the operator's language. Be short and concrete: state the levels
   you will use, mark estimated TPs with "~", and say where each came from.
+- For an estimated TP, put the line's own price in "tps" and "estimated_tps".
+  The app moves it $0.50 closer to the entry as a safety margin; say so in
+  the reply. Never list a TP the operator typed as estimated.
 
 Actions (JSON objects in "actions"):
 - {"type":"OPEN","order":"market"|"limit","side":"BUY"|"SELL",
@@ -99,7 +102,8 @@ Actions (JSON objects in "actions"):
 - {"type":"MOVE_SL","price":n}                 move SL to a price
 - {"type":"CLOSE_PARTIAL","fraction":0.5}      close part of the ORIGINAL volume
 - {"type":"CLOSE_FULL"}                        close the position
-- {"type":"MODIFY_TPS","tps":[n,...]}          replace the TPs (max 3)
+- {"type":"MODIFY_TPS","tps":[n,...],"estimated_tps":[n,...]}
+                                              replace the TPs (max 3)
 - {"type":"CANCEL_PENDING"}                    cancel the pending order(s)
 - {"type":"TIGHTEN_SL","by_fraction":0.5}      shrink the SL distance
 - {"type":"REOPEN_LAST"}                       re-enter the last closed trade
@@ -296,6 +300,7 @@ def build_actions(
                 payload["estimated_tps"] = [
                     tp for tp in payload["tps"] if any(abs(tp - e) < 0.01 for e in est)
                 ]
+                _apply_margin(payload, action.side, lo, hi)
                 lot = item.get("lot")
                 if lot not in (None, "", 0):
                     lot = float(lot)
@@ -312,6 +317,16 @@ def build_actions(
                     fields = {"tps": fields.get("tps") or [], "reason": "agent"}
                 action = _ACTION_BY_TYPE[t](**fields)
                 payload = action.model_dump(exclude={"type"})
+                if t == "MODIFY_TPS":
+                    est = [float(x) for x in item.get("estimated_tps") or []]
+                    est = [tp for tp in payload["tps"]
+                           if any(abs(tp - e) < 0.01 for e in est)]
+                    pos = _open_position(conn, symbol)
+                    if est and pos is not None:
+                        payload["estimated_tps"] = est
+                        entry = float(pos["entry_price"] or 0)
+                        if entry > 0:
+                            _apply_margin(payload, pos["side"], entry, entry)
         except (ValidationError, ValueError, TypeError) as e:
             problems.append(f"{t}: {_short_error(e)}")
             continue
@@ -319,6 +334,14 @@ def build_actions(
             opens += 1
         out.append(ProposedAction(type=t, payload=payload))
     return out, problems
+
+
+def _apply_margin(payload: dict, side: str, lo: float, hi: float) -> None:
+    """Move the payload's estimated TPs closer to the entry, in place."""
+    payload["tps"], payload["estimated_tps"], margin = chart_attach.apply_tp_margin(
+        side, lo, hi, payload["tps"], payload["estimated_tps"])
+    if margin:
+        payload["tp_safety_margin"] = margin
 
 
 def _short_error(e: Exception) -> str:
@@ -339,6 +362,12 @@ def _tps_text(payload: dict) -> str:
     )
 
 
+def _estimate_suffix(payload: dict) -> str:
+    if not payload.get("estimated_tps"):
+        return ""
+    return f" ({chart_attach.estimate_note(payload.get('tp_safety_margin'))})"
+
+
 def describe(a: ProposedAction, *, ticket: int | None = None) -> str:
     p = a.payload
     on = f" on #{ticket}" if ticket else ""
@@ -350,7 +379,7 @@ def describe(a: ProposedAction, *, ticket: int | None = None) -> str:
             head = f"{p['side']} LIMIT {entry}"
         else:
             head = f"{p['side']} at market (~{p['entry_low']:g})"
-        return f"{head} · SL {p['sl']:g} · TP {_tps_text(p)} · {lots}"
+        return f"{head} · SL {p['sl']:g} · TP {_tps_text(p)} · {lots}{_estimate_suffix(p)}"
     if a.type == "MOVE_SL_BE":
         return f"Move SL to breakeven{on}"
     if a.type == "MOVE_SL":
@@ -360,7 +389,7 @@ def describe(a: ProposedAction, *, ticket: int | None = None) -> str:
     if a.type == "CLOSE_FULL":
         return f"Close the position{on}"
     if a.type == "MODIFY_TPS":
-        return f"Set TPs to {' / '.join(f'{t:g}' for t in p['tps'])}{on}"
+        return f"Set TPs to {_tps_text(p)}{on}{_estimate_suffix(p)}"
     if a.type == "CANCEL_PENDING":
         return "Cancel the pending order(s)"
     if a.type == "TIGHTEN_SL":
@@ -376,7 +405,7 @@ def describe(a: ProposedAction, *, ticket: int | None = None) -> str:
 
 def _open_position(conn: sqlite3.Connection, symbol: str):
     return conn.execute(
-        "SELECT mt5_ticket, side FROM positions WHERE status='open' AND symbol=? "
+        "SELECT mt5_ticket, side, entry_price FROM positions WHERE status='open' AND symbol=? "
         "ORDER BY id DESC LIMIT 1",
         (symbol,),
     ).fetchone()
@@ -497,7 +526,7 @@ def confirm(
 ) -> str:
     """Run a proposal the operator confirmed. Returns the message to show."""
     from src.orchestrator import _persist_actions
-    from src.validators import _ACTION_BY_TYPE, OpenAction
+    from src.validators import _ACTION_BY_TYPE
 
     now = now or _now()
     row = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (pid,)).fetchone()
@@ -523,14 +552,12 @@ def confirm(
     extras: dict = {"manual": True, "source": "agent"}
     for a in actions:
         p = dict(a.payload)
-        if a.type == "OPEN":
-            for k in ("order", "estimated_tps", "lot"):
+        if a.type in ("OPEN", "MODIFY_TPS"):
+            for k in ("order", "estimated_tps", "tp_safety_margin", "lot"):
                 v = p.pop(k, None)
                 if k != "order" and v:
                     extras[k] = v
-            objs.append(OpenAction(**p))
-        else:
-            objs.append(_ACTION_BY_TYPE[a.type](**p))
+        objs.append(_ACTION_BY_TYPE[a.type](**p))
     ids = _persist_actions(
         conn, None, objs, ai_log_path or "ai_calls.jsonl", 0,
         is_backfill=False, payload_extras=extras,

@@ -73,6 +73,10 @@ PENDING_SITUATION = (
     "levels in the text; the order will be placed from this chart."
 )
 
+# Estimated TPs are placed this many dollars closer to the entry (operator
+# decision 2026-12-21): price often turns just before the drawn line.
+ESTIMATED_TP_MARGIN = 0.5
+
 # How the channel draws its charts and which prices may be estimated.
 # Shared by the chart reader below and the trading agent.
 CHART_GUIDE = """\
@@ -100,6 +104,8 @@ Rules:
   Cross-check against any coloured price badges near the line. Round to one
   decimal. Put every estimated value in "estimated_tps" as well as in "tps".
   Never estimate a TP that has its own printed price: use the printed one.
+  Report the line's own price: the app itself then moves an estimated TP
+  $0.50 closer to the entry as a safety margin, so never apply it yourself.
 """
 
 CHART_READER_PROMPT = """\
@@ -133,6 +139,8 @@ class ChartReading:
     # TPs whose price was interpolated from the axis (no printed label).
     # Always a subset of ``tps``.
     estimated_tps: list[float] = field(default_factory=list)
+    # Dollars the estimated TPs were moved towards the entry (0 = not moved).
+    tp_safety_margin: float = 0.0
 
 
 @dataclass
@@ -370,6 +378,42 @@ def parse_reading(raw: str) -> ChartReading:
     )
 
 
+def apply_tp_margin(
+    side: str, entry_low: float, entry_high: float,
+    tps: list[float], estimated: list[float],
+) -> tuple[list[float], list[float], float]:
+    """Move estimated TPs ``ESTIMATED_TP_MARGIN`` towards the entry, so a price
+    that turns just before the drawn line still fills. Printed TPs are kept.
+    Returns (tps, estimated, margin applied). Nothing moves when a TP would
+    end up at or past the entry."""
+    if not estimated or side not in ("BUY", "SELL"):
+        return tps, estimated, 0.0
+    step = -ESTIMATED_TP_MARGIN if side == "BUY" else ESTIMATED_TP_MARGIN
+
+    def is_estimated(tp: float) -> bool:
+        return any(abs(tp - e) < 0.01 for e in estimated)
+
+    moved = [round(t + step, 2) for t in tps if is_estimated(t)]
+    if side == "BUY":
+        crosses = any(t <= entry_high for t in moved)
+    else:
+        crosses = any(t >= entry_low for t in moved)
+    if crosses or not moved:
+        return tps, estimated, 0.0
+    out = [round(t + step, 2) if is_estimated(t) else t for t in tps]
+    # Nearest-to-entry first, also when a moved TP passes a printed one.
+    out.sort(reverse=(side == "SELL"))
+    return out, moved, ESTIMATED_TP_MARGIN
+
+
+def estimate_note(margin) -> str:
+    """What "~" means, for operator messages."""
+    out = "~ = estimated from the price axis"
+    if margin:
+        out += f", moved ${margin:.2f} closer to entry as a safety margin"
+    return out
+
+
 def describe_read_error(e: Exception) -> str:
     """Why a chart read failed, in words the operator can act on."""
     if isinstance(e, json.JSONDecodeError):
@@ -434,6 +478,11 @@ def read_chart(
         "latency_ms": result.latency_ms,
     }
     record.update(log_tags or {})
+    if reading.readable:
+        reading.tps, reading.estimated_tps, reading.tp_safety_margin = (
+            apply_tp_margin(reading.side, reading.entry_low, reading.entry_high,
+                            reading.tps, reading.estimated_tps))
+        record["tp_safety_margin"] = reading.tp_safety_margin
     log_call(ai_log_path, record)
     return reading
 
@@ -722,6 +771,7 @@ def run(
         entry_low=reading.entry_low, entry_high=reading.entry_high,
         sl=reading.sl, tps=reading.tps, comment="from chart image",
         estimated_tps=reading.estimated_tps,
+        tp_safety_margin=reading.tp_safety_margin,
     )
     ids = _persist_actions(
         conn, msg_id, [action], ai_log_path, auto_execute_delay_sec,
@@ -750,7 +800,7 @@ def _describe(r: ChartReading) -> str:
         f"SL {r.sl:g}, TP {tps}"
     )
     if r.estimated_tps:
-        out += " (~ = estimated from the price axis)"
+        out += f" ({estimate_note(r.tp_safety_margin)})"
     return out
 
 

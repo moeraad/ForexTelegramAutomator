@@ -48,12 +48,13 @@ def test_limit_caption_with_chart_places_sell_limit(conn, tmp_path):
     assert len(rows) == 1
     p = json.loads(rows[0]["payload_json"])
     assert (p["side"], p["entry_low"], p["entry_high"], p["sl"], p["tps"]) == (
-        "SELL", 3703.26, 3703.26, 3716.47, [3675.0, 3620.75])
+        "SELL", 3703.26, 3703.26, 3716.47, [3675.5, 3620.75])
     assert (p["pending"], p["pending_type"], p["comment"]) == (
         True, "limit", "from chart image")
-    assert p["estimated_tps"] == [3675.0]
+    assert p["estimated_tps"] == [3675.5]
+    assert p["tp_safety_margin"] == 0.5
     # The EA looks the key up as "tps": — the extra key must not shadow it.
-    assert '"tps": [3675.0, 3620.75]' in rows[0]["payload_json"]
+    assert '"tps": [3675.5, 3620.75]' in rows[0]["payload_json"]
     # The reader was told this is a pending order, not an open trade.
     kw = ai._provider.interpret.call_args.kwargs
     assert "announced a pending order" in kw["system_prompt"]

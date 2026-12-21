@@ -269,6 +269,8 @@ class AttachSignalAction(BaseModel):
     # TPs the chart reader interpolated from the price axis (no printed
     # label). Display-only: the EA reads "tps" and ignores this key.
     estimated_tps: list[float] = Field(default_factory=list)
+    # Dollars those TPs were moved towards the entry. Display-only as well.
+    tp_safety_margin: float = 0.0
 
     @field_validator("symbol")
     @classmethod

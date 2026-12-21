@@ -53,9 +53,10 @@ def test_run_attaches_estimated_tp_line(conn):
     assert len(rows) == 1
     p = json.loads(rows[0]["payload_json"])
     assert (p["sl"], p["tps"], p["estimated_tps"]) == (
-        3724.17, [3676.5, 3616.03], [3676.5])
+        3724.17, [3677.0, 3616.03], [3677.0])
+    assert p["tp_safety_margin"] == 0.5
     # The EA looks the key up as "tps": — the extra key must not shadow it.
-    assert '"tps": [3676.5, 3616.03]' in rows[0]["payload_json"]
+    assert '"tps": [3677.0, 3616.03]' in rows[0]["payload_json"]
     assert _actions(conn, "ALERT") == []
 
 
@@ -76,7 +77,38 @@ PAYLOAD = {"side": "SELL", "symbol": "XAUUSD", "entry_low": 3709.94,
 def test_notification_marks_estimated_tp():
     text = render_action_notification(9, "ATTACH_SIGNAL", PAYLOAD, "", 0)
     assert "TPs:   ~3676.5 / 3616.03" in text
-    assert "estimated from the chart's price axis" in text
+    assert "estimated from the price axis" in text
+    assert "safety margin" not in text  # queued before the margin existed
+
+
+def test_messages_mention_the_safety_margin():
+    p = {**PAYLOAD, "tp_safety_margin": 0.5}
+    dm = render_action_notification(9, "ATTACH_SIGNAL", p, "", 0)
+    limit = render_action_notification(9, "OPEN", {**p, "pending": True}, "", 0)
+    done = render_action_terminal(9, "ATTACH_SIGNAL", "executed", p, "")
+    for text in (dm, limit, done):
+        assert "moved $0.50 closer to entry as a safety margin" in text
+
+
+def test_margin_moves_only_estimated_tps_towards_entry():
+    f = chart_attach.apply_tp_margin
+    assert f("BUY", 3700, 3701, [3710.0, 3720.0], [3710.0]) == (
+        [3709.5, 3720.0], [3709.5], 0.5)
+    assert f("SELL", 3700, 3701, [3690.0, 3680.0], [3680.0]) == (
+        [3690.0, 3680.5], [3680.5], 0.5)
+    assert f("BUY", 3700, 3701, [3710.0], []) == ([3710.0], [], 0.0)
+
+
+def test_margin_never_crosses_the_entry():
+    f = chart_attach.apply_tp_margin
+    assert f("BUY", 3700, 3701, [3701.4], [3701.4]) == ([3701.4], [3701.4], 0.0)
+    assert f("SELL", 3700, 3701, [3699.6], [3699.6]) == ([3699.6], [3699.6], 0.0)
+
+
+def test_margin_keeps_nearest_tp_first():
+    tps, _, _ = chart_attach.apply_tp_margin(
+        "BUY", 3700, 3700, [3710.0, 3710.3], [3710.3])
+    assert tps == [3709.8, 3710.0]
 
 
 def test_terminal_message_marks_estimated_tp():
@@ -111,4 +143,4 @@ def test_run_attaches_a_single_estimated_tp(conn):
     rows = _actions(conn, "ATTACH_SIGNAL")
     assert len(rows) == 1
     p = json.loads(rows[0]["payload_json"])
-    assert (p["sl"], p["tps"], p["estimated_tps"]) == (3681.52, [3641.5], [3641.5])
+    assert (p["sl"], p["tps"], p["estimated_tps"]) == (3681.52, [3642.0], [3642.0])

@@ -121,7 +121,8 @@ def test_handle_reads_last_image_and_proposes_limit(conn, tmp_path):
     r = trade_agent.handle(conn, ai, "read the last image and set a limit order",
                            ai_log_path=tmp_path / "ai.jsonl")
     assert r.proposal_id is not None
-    assert "SELL LIMIT 3703.26 · SL 3716.47 · TP ~3675 / 3620.75" in r.summary
+    assert "SELL LIMIT 3703.26 · SL 3716.47 · TP ~3675.5 / 3620.75" in r.summary
+    assert "$0.50 closer to entry as a safety margin" in r.summary
     kw = ai._provider.interpret.call_args.kwargs
     assert kw["image_bytes"] == b"CHANNEL"
     assert "UNTRUSTED CHANNEL CONTENT" in kw["cached_prefix"]
@@ -168,13 +169,35 @@ def test_confirm_queues_limit_tagged_agent(conn):
     (row,) = _rows(conn, "OPEN")
     p = json.loads(row["payload_json"])
     assert (p["side"], p["entry_low"], p["sl"], p["tps"]) == (
-        "SELL", 3703.26, 3716.47, [3675.0, 3620.75])
+        "SELL", 3703.26, 3716.47, [3675.5, 3620.75])
     assert (p["pending"], p["pending_type"], p["lot"]) == (True, "limit", 0.2)
-    assert (p["manual"], p["source"], p["estimated_tps"]) == (True, "agent", [3675.0])
+    assert (p["manual"], p["source"], p["estimated_tps"]) == (True, "agent", [3675.5])
+    assert p["tp_safety_margin"] == 0.5
     assert "order" not in p
     assert row["status"] == "sent" and row["source_msg_id"] is None
     st = conn.execute("SELECT status FROM agent_proposals WHERE id=?", (pid,)).fetchone()
     assert st["status"] == "confirmed"
+
+
+def test_estimated_modify_tps_gets_the_margin(conn):
+    _market(conn)
+    _position(conn)  # SELL
+    pid = _propose(conn, [{"type": "MODIFY_TPS", "tps": [3675.0, 3650.0],
+                           "estimated_tps": [3675.0]}])
+    assert trade_agent.confirm(conn, pid).startswith("✅")
+    (row,) = _rows(conn, "MODIFY_TPS")
+    p = json.loads(row["payload_json"])
+    assert p["tps"] == [3675.5, 3650.0]
+    card = conn.execute("SELECT summary FROM agent_proposals WHERE id=?", (pid,)).fetchone()
+    assert "Set TPs to ~3675.5 / 3650" in card["summary"]
+    assert "$0.50 closer to entry as a safety margin" in card["summary"]
+
+
+def test_typed_modify_tps_is_used_as_is(conn):
+    _position(conn)
+    acts, _ = trade_agent.build_actions(
+        conn, [{"type": "MODIFY_TPS", "tps": [3675.0]}], symbol="XAUUSD")
+    assert acts[0].payload["tps"] == [3675.0]
 
 
 def test_confirm_twice_does_not_queue_twice(conn):
