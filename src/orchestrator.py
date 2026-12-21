@@ -335,6 +335,8 @@ def process_message(
             tags["source_channel_id"] = source_channel_id
         if route_id:
             tags["route_id"] = route_id
+        _pdata = (profile.data if profile is not None
+                  else _load_channel_profile_for_prefilter()) or {}
         chart_attach.maybe_start(
             conn, ai,
             msg_id=None, chat_id=chat_id, tg_message_id=tg_message_id,
@@ -343,6 +345,9 @@ def process_message(
             auto_execute_delay_sec=auto_execute_delay_sec,
             ai_log_path=ai_log_path, log_tags=tags,
             background=chart_attach_background,
+            reply_to_tg_message_id=reply_to_tg_message_id,
+            symbol_aliases=_pdata.get("symbol_aliases") or [],
+            other_instruments=_pdata.get("other_instruments") or [],
         )
     return ids
 

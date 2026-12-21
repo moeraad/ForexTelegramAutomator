@@ -33,7 +33,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from src import chart_attach
+from src import chart_attach, instruments
 
 log = logging.getLogger(__name__)
 
@@ -98,13 +98,16 @@ def busy_reason(conn: sqlite3.Connection) -> str | None:
 
 def find_announcement(
     conn: sqlite3.Connection, *, chat_id: int, tg_message_id: int,
-    window_min: float,
+    window_min: float, topic: str = "", symbol: str = "XAUUSD",
+    symbol_aliases=(), other_instruments=(),
 ) -> tuple[int, str, str] | None:
     """The recent "<side> limit" text this chart belongs to.
 
     Returns (messages.id, side, text) for the newest message in the same
     chat, within ``window_min`` minutes, that announced a limit with no
     levels (its own actions were only ALERTs) and that no OPEN has followed.
+    A limit on another instrument never counts; when it is the newest one the
+    chart is taken as its chart, unless ``topic`` names the traded symbol.
     """
     since = (datetime.now(timezone.utc) - timedelta(minutes=window_min))
     rows = conn.execute(
@@ -117,6 +120,12 @@ def find_announcement(
         side = parse_pending_intent(r["text"])
         if side is None:
             continue
+        if instruments.names_other(
+            r["text"], symbol, symbol_aliases, other_instruments,
+        ):
+            if instruments.names_symbol(topic, symbol, symbol_aliases):
+                continue
+            return None
         ids = [a["id"] for a in conn.execute(
             "SELECT id FROM actions WHERE source_msg_id=?", (r["id"],),
         ).fetchall()]
@@ -142,6 +151,9 @@ def maybe_start(
     ai_log_path: Path | str,
     log_tags: dict,
     background: bool = True,
+    topic: str = "",
+    symbol_aliases=(),
+    other_instruments=(),
 ) -> bool:
     """Start the pending pass when this chart belongs to a limit announcement.
 
@@ -166,6 +178,8 @@ def maybe_start(
             found = find_announcement(
                 conn, chat_id=chat_id, tg_message_id=tg_message_id,
                 window_min=chart_attach._float_setting(conn, "chart_attach_window_min"),
+                topic=topic, symbol=symbol, symbol_aliases=symbol_aliases,
+                other_instruments=other_instruments,
             )
             if found is None:
                 return False

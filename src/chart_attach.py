@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from src import instruments
 from src.ai_logger import log_call
 
 log = logging.getLogger(__name__)
@@ -511,6 +512,23 @@ def should_run(conn: sqlite3.Connection, inserted_ids: list[int]) -> bool:
     return all(r["action_type"] in _CHART_PASS_ALLOWED_TYPES for r in rows)
 
 
+def _chart_topic(
+    conn: sqlite3.Connection, *, chat_id: int, text: str,
+    reply_to_tg_message_id: int | None, symbol: str, aliases, others,
+) -> str:
+    """The text that says which instrument the chart is for: its caption, or
+    the message it replies to when the caption names no instrument."""
+    if (not reply_to_tg_message_id
+            or instruments.names_symbol(text, symbol, aliases)
+            or instruments.names_other(text, symbol, aliases, others)):
+        return text or ""
+    row = conn.execute(
+        "SELECT text FROM messages WHERE chat_id=? AND tg_message_id=? "
+        "ORDER BY id DESC LIMIT 1", (chat_id, reply_to_tg_message_id),
+    ).fetchone()
+    return (row["text"] or "") if row is not None else (text or "")
+
+
 def maybe_start(
     conn: sqlite3.Connection,
     ai,
@@ -526,8 +544,14 @@ def maybe_start(
     ai_log_path: Path | str,
     log_tags: dict | None = None,
     background: bool = True,
+    reply_to_tg_message_id: int | None = None,
+    symbol_aliases=(),
+    other_instruments=(),
 ) -> bool:
     """Start the chart pass when it applies. Returns True if started.
+
+    A chart whose caption (or, with no instrument in the caption, the message
+    it replies to) names another instrument is skipped.
 
     Never raises: the text pipeline's result is already persisted and must
     not be affected by anything here.
@@ -536,6 +560,17 @@ def maybe_start(
         if image_bytes is None or ai is None or not enabled(conn):
             return False
         if not should_run(conn, inserted_ids):
+            return False
+        topic = _chart_topic(
+            conn, chat_id=chat_id, text=text,
+            reply_to_tg_message_id=reply_to_tg_message_id,
+            symbol=symbol, aliases=symbol_aliases, others=other_instruments,
+        )
+        if instruments.names_other(topic, symbol, symbol_aliases, other_instruments):
+            log.info(
+                "chart_attach skip tg_msg_id=%s: the chart is for another "
+                "instrument, not %s (%r)", tg_message_id, symbol, topic[:80],
+            )
             return False
         awaiting = find_awaiting_trade(
             conn, symbol=symbol,
@@ -548,7 +583,9 @@ def maybe_start(
                 text=text, image_bytes=image_bytes, inserted_ids=inserted_ids,
                 symbol=symbol, auto_execute_delay_sec=auto_execute_delay_sec,
                 ai_log_path=ai_log_path, log_tags=log_tags or {},
-                background=background,
+                background=background, topic=topic,
+                symbol_aliases=symbol_aliases,
+                other_instruments=other_instruments,
             ):
                 return True
             log.info(
