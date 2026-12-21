@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -54,6 +55,12 @@ _DEFAULTS = {
 _CHART_PASS_ALLOWED_TYPES = {"ALERT", "OPEN_INSTANT"}
 
 MARKET_STALE_SEC = 60
+
+# Visible-output budget of the first read and of the one retry. On gpt-5
+# models hidden reasoning counts against it too (with thinking off there is
+# no extra reserve), so 1024 could leave no room for the answer: a crowded
+# chart then came back empty and the signal was lost (2026-12-21).
+_READ_OUTPUT_BUDGETS = (4096, 8192)
 
 # ${situation} in CHART_READER_PROMPT, per caller.
 INSTANT_SITUATION = (
@@ -104,7 +111,8 @@ job is to read the trade levels drawn on the attached chart.
 - If the image is not a trade-setup chart, or the SL or every TP is
   unreadable, set readable=false.
 
-Output a single JSON object and nothing else:
+Output a single JSON object and nothing else. Write prices as plain numbers
+with no thousands separator (3647.08, not 3,647.08):
 {"readable": true|false, "side": "BUY"|"SELL", "entry_low": <number>,
  "entry_high": <number>, "sl": <number>, "tps": [<number>, ...],
  "estimated_tps": [<number>, ...],
@@ -323,29 +331,54 @@ def market_quote(
 
 # ---- chart reading --------------------------------------------------------
 
+_THOUSANDS_RE = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+
+
+def _price(value) -> float:
+    """A price from the model's JSON. Accepts "3,647.08" as printed on the
+    chart; any other comma use is ambiguous and raises ValueError."""
+    if isinstance(value, str):
+        value = value.strip()
+        if _THOUSANDS_RE.fullmatch(value):
+            value = value.replace(",", "")
+    return float(value)
+
+
 def parse_reading(raw: str) -> ChartReading:
     from src.validators import _extract_json
     data = json.loads(_extract_json(raw))
     if not data.get("readable"):
         return ChartReading(readable=False, note=str(data.get("note", "")))
-    tps = [float(t) for t in (data.get("tps") or []) if t is not None][:3]
-    est_raw = [float(t) for t in (data.get("estimated_tps") or []) if t is not None]
+    tps = [_price(t) for t in (data.get("tps") or []) if t is not None][:3]
+    est_raw = [_price(t) for t in (data.get("estimated_tps") or []) if t is not None]
     # Keep only estimates that are actually among the reported TPs (the model
     # may round one list differently from the other: match within 1 cent).
     estimated = [t for t in tps if any(abs(t - e) < 0.01 for e in est_raw)]
-    lo = float(data.get("entry_low") or 0)
-    hi = float(data.get("entry_high") or lo)
+    lo = _price(data.get("entry_low") or 0)
+    hi = _price(data.get("entry_high") or lo)
     if lo > hi:
         lo, hi = hi, lo
     return ChartReading(
         readable=True,
         side=str(data.get("side", "")).upper(),
         entry_low=lo, entry_high=hi,
-        sl=float(data.get("sl") or 0),
+        sl=_price(data.get("sl") or 0),
         tps=tps,
         note=str(data.get("note", "")),
         estimated_tps=estimated,
     )
+
+
+def describe_read_error(e: Exception) -> str:
+    """Why a chart read failed, in words the operator can act on."""
+    if isinstance(e, json.JSONDecodeError):
+        return "the AI's answer was not valid JSON"
+    if isinstance(e, ValueError):
+        if "finish_reason='length'" in str(e):
+            return "the AI used up its token limit before answering"
+        return str(e)[:200]
+    # Provider errors can quote request details: name the type only.
+    return type(e).__name__
 
 
 def read_chart(
@@ -354,13 +387,15 @@ def read_chart(
     situation: str = INSTANT_SITUATION, trade_line: str | None = None,
     stage: str = "chart_attach_read",
 ) -> ChartReading:
-    """One vision call. Raises on provider or parse failure."""
+    """Read the chart with a vision call, retried once with a larger budget
+    when the answer is empty or malformed. Raises when the retry fails too, or
+    at once on a provider error (the SDK already retries those itself)."""
     from src.llm_provider import reasoning_level
     level = reasoning_level(ai._thinking_enabled, ai._thinking_budget)
     message_line = text.strip() or "(no text — image only)"
     if trade_line is None:
         trade_line = f"The open trade is a {expected_side} on {symbol}."
-    result = ai._provider.interpret(
+    request = dict(
         system_prompt=(CHART_READER_PROMPT.replace("${symbol}", symbol)
                        .replace("${situation}", situation)),
         cached_prefix=(
@@ -371,11 +406,25 @@ def read_chart(
             "[END UNTRUSTED CHANNEL CONTENT]"
         ),
         volatile_suffix="Read the trade levels from the attached chart.",
-        max_output_tokens=1024,
         reasoning_level=level,
         image_bytes=image_bytes,
     )
-    reading = parse_reading(result.raw_text)
+    for attempt, budget in enumerate(_READ_OUTPUT_BUDGETS, start=1):
+        result = None
+        try:
+            result = ai._provider.interpret(max_output_tokens=budget, **request)
+            reading = parse_reading(result.raw_text)
+            break
+        except (ValueError, TypeError, AttributeError) as e:
+            log.warning("chart read attempt %d failed: %s", attempt, e)
+            failure = {"stage": stage, "attempt": attempt, "error": str(e)}
+            if result is not None:
+                failure.update(raw_response=result.raw_text, **result.usage,
+                               latency_ms=result.latency_ms)
+            failure.update(log_tags or {})
+            log_call(ai_log_path, failure)
+            if attempt == len(_READ_OUTPUT_BUDGETS):
+                raise
     record = {
         "stage": stage,
         "readable": reading.readable,
@@ -569,7 +618,7 @@ def run(
         return _insert_alert(
             conn, msg_id, log_tags,
             f"[chart] could not read the chart for the open {awaiting.side} "
-            f"({type(e).__name__}). "
+            f"({describe_read_error(e)}). "
             + _sl_note(naked_position_for(conn, awaiting.action_id)),
         )
 

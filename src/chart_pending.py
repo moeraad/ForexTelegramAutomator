@@ -255,7 +255,7 @@ def run(
         return chart_attach._insert_alert(
             conn, msg_id, log_tags,
             f"[chart] could not read the chart for the {label} "
-            f"({type(e).__name__}); no order placed",
+            f"({chart_attach.describe_read_error(e)}); no order placed",
         )
 
     ok, reason = check_pending(
